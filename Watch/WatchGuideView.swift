@@ -10,15 +10,17 @@ struct GuideDisplay: Equatable {
     var hold = 0.0
     var steady = false
     var opposite = false
+    var offCourse = false
     init(guide: GuideState = .init()) { self.guide = guide }
     mutating func update(from detector: SwingDetector) {
         degrees = detector.angles.total; hold = detector.holdProgress; steady = detector.isSteady; opposite = detector.isOpposite && detector.stage == .moving
+        offCourse = detector.isOffCourse
     }
     var target: Double { Double(max(5,guide.target)) }
     var isDone: Bool { guide.phase == .done }
     var isResting: Bool { guide.phase == .rest || guide.phase == .retry }
-    var isEnough: Bool { isDone || guide.phase == .back || (guide.phase == .go && degrees >= target && !opposite) }
-    var ring: Double { isEnough ? 1 : isResting ? hold : opposite ? 0 : min(1,degrees/target) }
+    var isEnough: Bool { isDone || guide.phase == .back || (guide.phase == .go && degrees >= target && !opposite && !offCourse) }
+    var ring: Double { isEnough ? 1 : isResting ? hold : opposite || offCourse ? 0 : min(1,degrees/target) }
     var title: String {
         if isDone { return "All done" }
         if guide.phase == .back { return "Come back" }
@@ -38,6 +40,7 @@ struct GuideDisplay: Equatable {
             return steady ? "Next: \(next)" : "Rest your arm. Next: \(next)"
         }
         if opposite { return "Other way: \(guide.direction?.title.lowercased() ?? "swing")" }
+        if offCourse { return "Not that way. \(guide.direction?.instruction ?? "Swing") straight" }
         return "of \(Int(target))°, then back"
     }
 }
@@ -93,7 +96,7 @@ struct WatchTapView: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.18))
-                    Capsule().fill(level >= 1 ? accent : .orange).frame(width: min(g.size.width,max(0,level*g.size.width/2)))
+                    Capsule().fill(level >= 1 && progress.outcome != .tooHard ? accent : .orange).frame(width: min(g.size.width,max(0,level*g.size.width/2)))
                     Rectangle().fill(.white).frame(width: 2).offset(x: g.size.width/2-1)
                 }
             }.frame(height: 12).accessibilityLabel("Tap strength")

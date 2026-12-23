@@ -1,6 +1,6 @@
 name: AppleWatchCursor
 options:
-  bundleIdPrefix: dev.yiheng.wristpilot
+  bundleIdPrefix: dev.yashshetty.applewatchcursor
   deploymentTarget:
     macOS: "14.0"
     watchOS: "10.0"
@@ -32,7 +32,8 @@ targets:
         NSHighResolutionCapable: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.yiheng.wristpilot.mac
+        DEVELOPMENT_TEAM: P5DWD8J245
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yashshetty.applewatchcursor.mac
         PRODUCT_NAME: Apple-Watch-Cursor
         ENABLE_APP_SANDBOX: NO
         COMBINE_HIDPI_IMAGES: YES
@@ -55,7 +56,8 @@ targets:
         NSBluetoothAlwaysUsageDescription: Connect directly to Apple-Watch-Cursor on your Mac.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.yiheng.wristpilot.watch
+        DEVELOPMENT_TEAM: P5DWD8J245
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yashshetty.applewatchcursor.watch
         TARGETED_DEVICE_FAMILY: 4
         SKIP_INSTALL: NO
 schemes:

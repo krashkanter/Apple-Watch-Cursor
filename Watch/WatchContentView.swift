@@ -36,7 +36,7 @@ struct WatchContentView: View {
                 if model.isRunning {
                     Button(action: model.recenter) { Label("Recenter", systemImage: "scope").frame(maxWidth: .infinity) }
                         .tint(accent).foregroundStyle(.black).buttonStyle(.borderedProminent)
-                    Button("Pause", role: .destructive) { model.pause() }
+                    Button("Pause", role: .destructive) { model.pauseByWearer() }
                     Text(model.link.hostEnabled ? "Tap twice to turn it off" : "Tap twice to turn it on")
                         .font(.caption2).foregroundStyle(accent)
                 } else {
@@ -82,7 +82,7 @@ private struct WatchGuideScreen: View {
     @ObservedObject var model: WatchPilotModel
     @ObservedObject var gauge: WatchGauge
     var body: some View {
-        if model.mode == .axes { WatchSwingView(display: gauge.swing) { model.pause() } }
+        if model.mode == .axes { WatchSwingView(display: gauge.swing) { model.pauseByWearer() } }
         else { WatchTapView(progress: gauge.taps,level: gauge.tapLevel,cancel: model.cancelTaps) }
     }
 }

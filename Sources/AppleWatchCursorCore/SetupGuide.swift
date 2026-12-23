@@ -84,6 +84,12 @@ public struct TapProgress: Equatable, Sendable {
         case .stopped: return "Stopped. Start again when you're ready."
         }
     }
+    /// Reached the needed level without being too much.
+    public var isStrengthGood: Bool { strength >= 1 && outcome != .tooHard }
+    public var strengthText: String {
+        if outcome == .tooHard { return "too strong" }
+        return strength <= 0 ? "none yet" : strength >= 1 ? "strong enough ✓" : "\(Int(strength*100))% of the needed strength"
+    }
     public var isProblem: Bool { [.tooSoft,.tooHard,.moved,.tooLong,.tooFast,.uneven,.waiting].contains(outcome) }
 }
 

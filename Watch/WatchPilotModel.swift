@@ -31,13 +31,15 @@ final class WatchPilotModel: ObservableObject {
     private var tapSession = GuidedTapSession()
     private var swingDetector = SwingDetector(direction: .down)
     private var lastGuide = GuideState()
-    private var startedTapAttempt: UInt8 = 0
+    /// After a reconnect the last guide may come from an earlier launch of the Mac app.
+    private var guideIsStale = true
     private var lastGaugeUpdate = 0.0
     private var lastReport: WatchReport?
     private var dimmed = false
     private var inBackground = false
     private var resumeWhenActive = false
-    private var standbySince = 0.0
+    private var awake = StayAwakePolicy()
+    private var idleCheck: Task<Void, Never>?
     private let motion = CMMotionManager()
     private var mapper = PointerMapper()
     private var detector = TapDetector()
@@ -45,8 +47,8 @@ final class WatchPilotModel: ObservableObject {
     private var pendingClickTarget: PointerPose?
     private var lastGestureSample: Double?
     private var latest: MotionSample?
-    private var recenterAfter = 0.0
-    private var stableSince: Double?
+    private var centering = CenteringGate(start: 0,hasDeadline: false)
+    private var stayedOff = false
     private var startedAt = 0.0
     private var freezeUntil = 0.0
     private var lastSend = 0.0
@@ -81,7 +83,10 @@ final class WatchPilotModel: ObservableObject {
             if self.inBackground, !self.runtime.isRunning { self.suspend() }
         }
         link.onDisconnect = { [weak self] in
-            guard let self, self.isRunning else { return }
+            guard let self else { return }
+            // Also while paused: an open setup page may be what is holding the session.
+            self.guideIsStale = true; self.updateRuntime()
+            guard self.isRunning else { return }
             self.pause(send: false); self.message = "Connection lost. Reconnecting automatically."
         }
         link.onStall = { [weak self] in
@@ -95,6 +100,7 @@ final class WatchPilotModel: ObservableObject {
             } else {
                 guard self.link.supportsOrientation else { self.message = "Update Apple-Watch-Cursor on your Mac"; return }
                 self.pause(send: false)
+                self.awake.start(at: self.now)
                 self.mode = .axes; self.message = "Follow along here or on your Mac"
                 self.restartSwing(self.link.guide ?? .init(step: .down,target: UInt8(PointingSession.normalTarget)))
                 self.startSensors()
@@ -110,7 +116,7 @@ final class WatchPilotModel: ObservableObject {
             guard let self else { return }
             self.gestures.cancelPending(); self.pendingClickTarget = nil
             if enabled, self.isRunning, self.mode != .axes { self.recenter() }
-            self.standbySince = ProcessInfo.processInfo.systemUptime; self.updateRuntime()
+            self.awake.progress(at: self.now); self.updateRuntime()
         }
         link.onGuide = { [weak self] in self?.follow($0) }
         link.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
@@ -127,6 +133,7 @@ final class WatchPilotModel: ObservableObject {
         }
     }
 
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
     var isRecording: Bool { mode == .recording }
     var isRunning: Bool { mode == .pointing || mode == .recentering || mode == .axes }
     var canStart: Bool { profile != nil && link.isPaired && link.supportsOrientation }
@@ -135,6 +142,7 @@ final class WatchPilotModel: ObservableObject {
         pause()
         recordingSamples = []; tapSession = GuidedTapSession(); calibrationCount = 0; calibrationIssue = false
         gauge.taps = tapSession.progress; gauge.tapLevel = 0
+        awake.start(at: now)
         mode = .recording; message = "Hold your hand still"
         // The start buzz must fade before the sensors listen: vibration looks like a tap.
         haptic(.start)
@@ -146,7 +154,16 @@ final class WatchPilotModel: ObservableObject {
         }
     }
 
-    func cancelTaps() { guard isRecording else { return }; pause(reason: "cancelled"); standBySoon() }
+    func cancelTaps() {
+        guard isRecording else { return }
+        // Tell the Mac, or it keeps listening for taps that will never come.
+        sendTaps(.init(outcome: .stopped,count: tapSession.progress.count))
+        awake.stopByWearer(); pause(reason: "cancelled"); standBySoon()
+    }
+
+    /// Pause or Stop pressed on this Watch. It also lets the runtime session end while the
+    /// Mac still has setup open.
+    func pauseByWearer() { awake.stopByWearer(); pause() }
 
     private func readWrist() {
         let device = WKInterfaceDevice.current()
@@ -171,11 +188,25 @@ final class WatchPilotModel: ObservableObject {
     /// Pointing at a Mac turns the wrist away, so the display dims within seconds even in
     /// standby, and a session can't be started after that. Keep one for ten idle minutes,
     /// then save the battery until the Watch is raised again.
-    private var standbyIsOld: Bool { ProcessInfo.processInfo.systemUptime-standbySince > 600 }
+    private var awakeUse: StayAwakePolicy.Use {
+        if isRunning, link.hostEnabled { return .live }
+        if mode == .axes || isRecording { return .measuring }
+        let step = link.guide?.step ?? .none
+        if step == .between || step == .tryIt { return .setupPage }
+        return isRunning ? .standby : .none
+    }
 
     private func updateRuntime() {
-        let step = link.guide?.step ?? .none
-        runtime.update(wanted: mode == .axes || isRecording || step == .between || step == .tryIt || (isRunning && (link.hostEnabled || !standbyIsOld)))
+        idleCheck?.cancel(); idleCheck = nil
+        let left = awake.remaining(for: awakeUse,now: now)
+        runtime.update(wanted: left != 0)
+        guard let left, left > 0 else { return }
+        // Nothing else may happen for ten minutes, so look again when the time is up.
+        idleCheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((left+0.5)*1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.updateRuntime()
+        }
     }
 
     private func sendReport() {
@@ -197,10 +228,12 @@ final class WatchPilotModel: ObservableObject {
 
     /// The Mac decides what counts; this Watch only shows it and buzzes.
     private func follow(_ guide: GuideState) {
-        let old = lastGuide; lastGuide = guide
+        let old = lastGuide, startsTaps = guide.startsTaps(after: guideIsStale ? nil : old)
+        lastGuide = guide; guideIsStale = false
+        if guide.isProgress(since: old) { awake.progress(at: now) }
         sendReport()
         if guide.step == .taps {
-            if guide.attempt != startedTapAttempt { startedTapAttempt = guide.attempt; beginCalibration() }
+            if startsTaps { beginCalibration() }
         } else if old.step == .taps, isRecording { pause(reason: "macStopped"); standBySoon() }
         if mode == .axes {
             if guide.step != old.step || guide.attempt != old.attempt { restartSwing(guide) }
@@ -220,16 +253,15 @@ final class WatchPilotModel: ObservableObject {
     func startPointing() {
         guard canStart else { message = profile == nil ? "Teach it your tap first" : !link.supportsOrientation ? "Update Apple-Watch-Cursor on your Mac" : "Connect your Mac first"; return }
         mode = .recentering; message = "Hold your hand comfortably still"
-        standbySince = ProcessInfo.processInfo.systemUptime
-        startSensors(); recenterAfter = ProcessInfo.processInfo.systemUptime + 0.6
+        awake.start(at: now); stayedOff = false
+        startSensors(); centering = CenteringGate(start: now,hasDeadline: link.hostEnabled)
         updateRuntime()
     }
 
     /// The screen button is for recentering, never for substituting a finger click.
     func recenter() {
         guard isRunning, mode != .axes else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        mode = .recentering; recenterAfter = now + 0.6; stableSince = nil
+        mode = .recentering; centering = CenteringGate(start: now,hasDeadline: link.hostEnabled); stayedOff = false
         detector.suppress(until: now+1); gestures.reset(); pendingClickTarget = nil
         mapper.reset(); pendingMoves = []
         message = "Hold still to recenter…"
@@ -250,7 +282,7 @@ final class WatchPilotModel: ObservableObject {
     func activate() {
         link.recordLifecycle("scene.active"); dimmed = false; inBackground = false; readWrist(); link.activate()
         // Sensors need a moment to speed up again after a dimmed display. Don't judge the old rate.
-        startedAt = ProcessInfo.processInfo.systemUptime; sampleTimes = []; standbySince = startedAt
+        startedAt = now; sampleTimes = []; awake.progress(at: startedAt)
         if resumeWhenActive {
             resumeWhenActive = false
             // Continue what the Mac is still waiting for. Mouse input itself stays off.
@@ -306,7 +338,7 @@ final class WatchPilotModel: ObservableObject {
         gestures.reset(); pendingClickTarget = nil; lastGestureSample = nil
         mapper.reset(); mapper.horizontalRange = .pi; mapper.verticalRange = .pi
         latest = nil; sampleTimes = []; pendingMoves = []; lastStableOffset = .zero; lastStableOrientation = nil
-        freezeUntil = 0; stableSince = nil; lastSend = 0; sensorRate = 0
+        freezeUntil = 0; lastSend = 0; sensorRate = 0
         startedAt = ProcessInfo.processInfo.systemUptime; lastTelemetry = 0
         detector.suppress(until: startedAt + 0.8)
         if mode == .axes {
@@ -353,7 +385,6 @@ final class WatchPilotModel: ObservableObject {
             let rate = Int((Double(sampleTimes.count-1)/elapsed).rounded())
             if sensorRate != rate { sensorRate = rate }
             lastTelemetry = sample.time
-            if standbyIsOld, runtime.isRunning, !link.hostEnabled, mode == .pointing { updateRuntime() }
         }
         if mode != .axes && sample.time-startedAt > 3 && sensorRate < 65 {
             let wasRecording = isRecording
@@ -380,6 +411,7 @@ final class WatchPilotModel: ObservableObject {
             let news = tapSession.process(sample)
             if sample.time-lastGaugeUpdate >= 1.0/20 { lastGaugeUpdate = sample.time; gauge.tapLevel = tapSession.level }
             if let news {
+                if [.practiced,.accepted,.done].contains(news.outcome) { awake.progress(at: now) }
                 gauge.taps = news; calibrationCount = news.count; sendTaps(news)
                 if let learned = tapSession.calibration {
                     applyCalibration(learned); pause(reason: "complete"); sendReport()
@@ -389,20 +421,23 @@ final class WatchPilotModel: ObservableObject {
             return
         }
         if mode == .recentering {
-            guard sample.time > recenterAfter else { return }
-            // Ask for stillness, but finish well inside the Mac's three-second grace period:
-            // an arm that never quite settles must not switch the mouse straight off again.
-            let waited = sample.time-recenterAfter
-            if sample.rotation.magnitude < (waited < 0.8 ? 0.15 : waited < 1.4 ? 0.6 : .infinity) {
-                if stableSince == nil { stableSince = sample.time }
-                if sample.time-(stableSince ?? sample.time) > 0.35 {
-                    mapper.recenter(yaw: sample.yaw, pitch: sample.pitch, time: sample.time)
-                    lastStableOffset = .zero; lastStableOrientation = sample.orientation
-                    detector.suppress(until: sample.time+0.6)
-                    link.send(.recenter, orientation: sample.orientation); mode = .pointing; link.recordLifecycle("pointing.centered"); message = "Tap twice to turn the mouse on or off"
-                    // No haptic here: its motor vibration could contaminate the tap detector.
-                }
-            } else { stableSince = nil }
+            switch centering.process(time: sample.time,rotation: sample.rotation.magnitude) {
+            case .centered:
+                mapper.recenter(yaw: sample.yaw, pitch: sample.pitch, time: sample.time)
+                lastStableOffset = .zero; lastStableOrientation = sample.orientation
+                detector.suppress(until: sample.time+0.6)
+                link.send(.recenter, orientation: sample.orientation); mode = .pointing; link.recordLifecycle("pointing.centered")
+                // Keep the reason on screen when the mouse was just refused.
+                if !stayedOff { message = "Tap twice to turn the mouse on or off" }
+                // No haptic here: its motor vibration could contaminate the tap detector.
+            case .gaveUp:
+                // Never go live around a moving arm. Stay in standby and wait for stillness.
+                link.recordLifecycle("pointing.notStill"); stayedOff = true
+                if link.hostEnabled { link.send(.pause) }
+                centering = CenteringGate(start: sample.time,hasDeadline: false)
+                message = "Your arm was moving, so the mouse stayed off. Hold still, then tap twice."
+            case nil: break
+            }
             return
         }
 
@@ -414,7 +449,7 @@ final class WatchPilotModel: ObservableObject {
                 pendingMoves = [] // Discard the buffered lead-in to a finger pulse.
             case .candidate(let signature):
                 if mode == .pointing, profile?.matches(signature) == true {
-                    link.send(.click); tapCount += 1
+                    link.send(.click); tapCount += 1; awake.progress(at: now)
                     let previousTarget = pendingClickTarget
                     let action = gestures.recognized(time: sample.time)
                     if let action { sendGesture(action,target: previousTarget) }

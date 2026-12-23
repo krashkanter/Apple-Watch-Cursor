@@ -15,6 +15,7 @@ final class LiveGauge: ObservableObject {
         var wobble = 0.0
         var steady = false
         var opposite = false
+        var offCourse = false
         var guidance = ""
     }
     @Published fileprivate(set) var snapshot = Snapshot()
@@ -575,7 +576,8 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         lastGaugeUpdate = now
         let d = session.detector
         gauge.snapshot = .init(stage: d.stage,angles: d.angles,target: d.target,hold: d.holdProgress,wobble: d.wobble,
-                               steady: d.isSteady,opposite: d.stage == .moving && d.isOpposite,guidance: session.guidance)
+                               steady: d.isSteady,opposite: d.stage == .moving && d.isOpposite,
+                               offCourse: d.stage == .moving && d.isOffCourse,guidance: session.guidance)
         if pointingStep != session.step { pointingStep = session.step }
         if pointingNote != session.note { pointingNote = session.note }
         if swings != session.results { swings = session.results }

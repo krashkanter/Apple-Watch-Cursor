@@ -132,7 +132,7 @@ private struct TapsPage: View {
                         Image(systemName: i < taps.count ? "checkmark.circle.fill" : "circle").font(.system(size: 30)).foregroundStyle(i < taps.count ? mint : .secondary)
                     }
                 }.accessibilityElement(children: .ignore).accessibilityLabel("\(taps.count) of \(GuidedTapSession.needed) taps learned")
-                StrengthBar(strength: taps.strength).frame(width: 420)
+                StrengthBar(taps: taps).frame(width: 420)
                 Text("Follow along here or on your Watch. Take your time: there's no beat to keep.").font(.callout).foregroundStyle(.secondary)
             }
         } else if model.tapsReady == true {
@@ -147,23 +147,24 @@ private struct TapsPage: View {
 }
 
 struct StrengthBar: View {
-    let strength: Double // 1 is the needed level.
+    let taps: TapProgress
+    private var strength: Double { taps.strength } // 1 is the needed level.
     var body: some View {
         VStack(alignment: .leading,spacing: 6) {
             GeometryReader { g in
                 let need = g.size.width/2
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.1)).frame(height: 14)
-                    Capsule().fill(strength >= 1 ? mint : .orange).frame(width: min(g.size.width,max(0,strength*need)),height: 14)
+                    Capsule().fill(taps.isStrengthGood ? mint : .orange).frame(width: min(g.size.width,max(0,strength*need)),height: 14)
                     Rectangle().fill(.white).frame(width: 2,height: 24).offset(x: need-1)
                 }
             }.frame(height: 24)
             HStack {
-                Text(strength <= 0 ? "Last tap: none yet" : strength >= 1 ? "Last tap: strong enough ✓" : "Last tap: \(Int(strength*100))% of the needed strength")
+                Text("Last tap: \(taps.strengthText)")
                 Spacer(); Text("line = needed")
             }.font(.caption).foregroundStyle(.secondary)
         }.accessibilityElement(children: .ignore).accessibilityLabel("Tap strength")
-            .accessibilityValue(strength <= 0 ? "No tap yet" : "\(Int(strength*100)) percent of the needed strength")
+            .accessibilityValue(taps.strengthText)
     }
 }
 

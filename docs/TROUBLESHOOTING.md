@@ -2,7 +2,7 @@
 
 ## The pointer freezes when the Watch dims
 
-During setup, while the mouse is on, and for up to ten minutes of standby, the Watch app requests a physical-therapy extended runtime session so sensors and Bluetooth can continue with a dimmed display. It ends on pause, disconnect or finish, and watchOS stops it after one hour. watchOS only allows it to start while the app is active, and may refuse or end it. If the Mac shows **Watch asleep**, raise your wrist or tap the Watch screen; setup continues by itself. After ten idle minutes in standby it ends to save battery; raise your wrist to continue.
+During setup, while the mouse is on, and for up to ten minutes of standby, the Watch app requests a physical-therapy extended runtime session so sensors and Bluetooth can continue with a dimmed display. It ends on pause, disconnect or finish, after ten minutes of setup without progress, and watchOS stops it after one hour. watchOS only allows it to start while the app is active, and may refuse or end it. If the Mac shows **Watch asleep**, raise your wrist or tap the Watch screen; setup continues by itself. After ten idle minutes in standby it ends to save battery; raise your wrist to continue.
 
 ## The Watch will not connect
 

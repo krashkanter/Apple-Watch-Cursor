@@ -93,7 +93,7 @@ struct SwingDial: View {
     let direction: SwingDirection
     let active: Bool
     let done: Bool
-    private var enough: Bool { snapshot.angles.total >= snapshot.target && !snapshot.opposite }
+    private var enough: Bool { snapshot.angles.total >= snapshot.target && !snapshot.opposite && !snapshot.offCourse }
     private var resting: Bool { snapshot.stage == .resting }
     private var color: Color { done || (active && (enough || snapshot.stage == .returning)) ? mint : .white }
     private var facing: Double { direction == .down ? 90 : 0 }
@@ -103,6 +103,7 @@ struct SwingDial: View {
         if resting { return snapshot.steady ? "steady, holding" : "moving, hold still" }
         if snapshot.stage == .returning { return "✓ enough, come back" }
         if snapshot.opposite { return "other way" }
+        if snapshot.offCourse { return "not that way" }
         return "of \(Int(snapshot.target))°"
     }
     var body: some View {

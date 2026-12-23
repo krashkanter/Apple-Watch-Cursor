@@ -202,6 +202,26 @@ final class PointingSessionTests: XCTestCase {
         session.hold(&arm,1.6)
         XCTAssertTrue((session.move(&arm,right: 0,up: -5,twist: 40)+session.move(&arm,right: 0,up: 0)).contains { if case .accepted = $0 { return true }; return false })
     }
+    /// 100-130% of the target in the wrong direction used to be told to go further, "to 15°".
+    func testLongEnoughButSidewaysGetsDirectionAdviceAndKeepsTheTarget() {
+        for (right,twist) in [(17.0,0.0),(0,17)] {
+            var arm = Arm(), session = PointingSession()
+            session.hold(&arm,1.2)
+            var events = session.move(&arm,right: right,up: -2,twist: twist)
+            XCTAssertTrue(session.detector.isOffCourse); XCTAssertTrue(session.guidance.contains("straight down"),session.guidance)
+            events += session.move(&arm,right: 0,up: 0)
+            let advice = events.compactMap { if case .retry(let why) = $0 { return why }; return nil }
+            XCTAssertEqual(advice.count,1); XCTAssertTrue(advice[0].contains(twist > 0 ? "twist" : "didn't go down"),"\(advice)")
+            // It was not a short try, so one real short swing doesn't lower the target yet.
+            session.hold(&arm,1.6); _ = session.swing(&arm,up: -12)
+            XCTAssertEqual(session.detector.target,PointingSession.normalTarget)
+        }
+    }
+    func testGoodSwingIsNeverCalledOffCourse() {
+        var arm = Arm(), session = PointingSession(); session.hold(&arm,1.2)
+        session.move(&arm,right: 6,up: -14); XCTAssertFalse(session.detector.isOffCourse)
+        XCTAssertEqual(session.detector.stage,.returning)
+    }
     func testHugeSwingIsNotSaved() {
         var arm = Arm(), session = PointingSession()
         session.hold(&arm,1.2); _ = session.swing(&arm,up: -30); session.hold(&arm,1.8)

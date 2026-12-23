@@ -97,6 +97,7 @@ public struct SwingDetector: Sendable {
     public private(set) var stage: Stage = .resting
     public private(set) var angles = ArmAngles.zero
     public private(set) var peak = 0.0
+    private var peakTwist = 0.0
     /// 0...1 while a hold is being counted.
     public private(set) var holdProgress = 0.0
     /// How much the arm is wobbling, in degrees.
@@ -115,6 +116,8 @@ public struct SwingDetector: Sendable {
     /// The arm is going the opposite way. People often wind up like this before the real
     /// swing, so it is ignored rather than failed, and never learned.
     public var isOpposite: Bool { angles.total > 6 && angles.along(direction) < -0.4*angles.total }
+    /// Far enough, but mostly sideways or a twist, so distance is not what's missing.
+    public var isOffCourse: Bool { !isOpposite && angles.total >= target && angles.along(direction) < 0.5*angles.total }
 
     /// How long the current stage has lasted, on the sample clock.
     public var stageAge: Double {
@@ -135,7 +138,7 @@ public struct SwingDetector: Sendable {
 
     private mutating func enter(_ next: Stage,at time: Double) { stage = next; stageSince = time }
     private mutating func rest(at time: Double) {
-        anchor = nil; swing = []; peak = 0; heldSince = nil; holdProgress = 0; enter(.resting,at: time)
+        anchor = nil; swing = []; peak = 0; peakTwist = 0; heldSince = nil; holdProgress = 0; enter(.resting,at: time)
     }
     /// The arm has stayed within 1.5 degrees for most of a second.
     private var isParked: Bool {
@@ -183,16 +186,22 @@ public struct SwingDetector: Sendable {
         let opposite = isOpposite
         if !opposite {
             swing.append((now.total,vector)); if swing.count > 900 { swing.removeFirst(300) }
-            peak = max(peak,now.total)
+            if now.total > peak { peak = now.total; peakTwist = abs(now.twist) }
         }
         if stage == .moving {
             if !opposite, now.total >= target {
-                if now.along(direction) >= 0.5*now.total || !strict { enter(.returning,at: time); return .reached }
+                if !isOffCourse || !strict { enter(.returning,at: time); return .reached }
                 // Clearly past the target, but not in this direction.
                 if now.total >= target*1.3 { let twist = abs(now.twist) > 0.7*now.total; rest(at: time); return .offCourse(twist: twist) }
                 return nil
             }
-            if peak >= 8, now.total < peak*0.4 { let best = peak; rest(at: time); return .tooShort(best) }
+            if peak >= 8, now.total < peak*0.4 {
+                let best = peak, twist = peakTwist > 0.7*peak
+                rest(at: time)
+                // Reaching the target the right way ends this stage, so a swing that was long
+                // enough and is still here went elsewhere. Asking for more would be wrong.
+                return best >= target ? .offCourse(twist: twist) : .tooShort(best)
+            }
             // A small drift that settles is a new resting place, not a failed swing.
             // So is pausing at the far side before starting, as many people do.
             if peak < 8 || opposite, stageAge > 0.8, isParked {
@@ -313,6 +322,7 @@ public struct PointingSession: Sendable {
         case .ready: return "Go! \(step.instruction) from your elbow, then come back."
         case .moving:
             if detector.isOpposite { return "That's \(step.opposite). Now swing \(step.title.lowercased()), past the middle." }
+            if detector.isOffCourse { return "Not quite that way. Swing straight \(step.title.lowercased())." }
             let left = max(1,Int((detector.target-detector.angles.total).rounded(.up)))
             return detector.stageAge > 2.5 ? "Keep going \(step.title.lowercased()), \(left)° more." : "\(left)° more…"
         case .returning, .complete: return "That's far enough. Go back to where you started."
