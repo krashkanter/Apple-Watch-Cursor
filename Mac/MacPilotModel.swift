@@ -65,6 +65,8 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     let gauge = LiveGauge()
     /// Older Watch apps cannot report this, so nil means unknown.
     var tapsReady: Bool? { watch?.tapsReady }
+    /// The saved taps still work, but were learned before double taps were.
+    var shouldRedoTaps: Bool { watch.map { $0.tapsReady && !$0.doubleReady } ?? false }
     var wristName: String { (watch?.wrist ?? .init()).name.lowercased() }
     private var session = PointingSession()
     private var signal = SignalMeter()
@@ -455,7 +457,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
             refreshPointing(force: result != nil)
         case .watchReport:
             guard let report = WatchReport(frame) else { return }
-            if report != watch { journal.record("watch.report",detail: "\(report.wrist.name); taps=\(report.tapsReady); staysAwake=\(report.staysAwake); dimmed=\(report.dimmed)") }
+            if report != watch { journal.record("watch.report",detail: "\(report.wrist.name); taps=\(report.tapsReady); doubles=\(report.doubleReady); staysAwake=\(report.staysAwake); dimmed=\(report.dimmed)") }
             watch = report; session.setWrist(report.wrist)
         case .tapProgress:
             guard tapsRunning, let progress = TapProgress(frame) else { return }
@@ -489,7 +491,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
 
     func openSetup(_ page: SetupPage? = nil) {
         disable(); showSetup = true
-        showPage(page ?? (!paired ? .connect : tapsReady == false ? .taps : .pointing))
+        showPage(page ?? (!paired ? .connect : tapsReady == false || shouldRedoTaps ? .taps : .pointing))
     }
 
     func showPage(_ page: SetupPage) {

@@ -27,6 +27,7 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
     @Published private(set) var guide: GuideState?
     var onGuide: ((GuideState) -> Void)?
     private let journal = ConnectionJournal(component: "Watch Bluetooth")
+    private let tapJournal = ConnectionJournal(component: "Watch taps",file: "tap-events.json",limit: 300)
     private var manager: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var command: CBCharacteristic?
@@ -49,6 +50,8 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
     private var preferredID = UserDefaults.standard.string(forKey: "preferredMac").flatMap(UUID.init(uuidString:))
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     func recordLifecycle(_ event: String) { journal.record(event) }
+    /// Why a tap did or did not count, in numbers. Stays on this Watch.
+    func recordTap(_ event: String,_ detail: String) { tapJournal.record(event,detail: detail,soon: true) }
     override init() {
         super.init()
         journal.record("app.started", detail: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown")

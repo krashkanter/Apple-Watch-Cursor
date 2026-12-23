@@ -30,6 +30,8 @@ The optional replay tool requires a local calibration recording:
 
 ```sh
 swift run TapReplay /path/to/your/recording.json
+# Double taps before and after learning. The pairs are simulated from recorded single taps.
+swift run TapReplay --pairs /path/to/your/recording.json /path/to/old-calibration.json
 ```
 
 An optional third argument supplies a numeric detector threshold. A recording is not included in the public repository; the core tests use synthetic data and need no private recording. Do not run the replay tool without a recording argument, and do not commit recordings or device diagnostics.

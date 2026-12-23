@@ -33,6 +33,8 @@ public struct TapProfile: Codable, Sendable {
         reference = .init(peak: peak, energy: median(signatures.map(\.energy)),
                           duration: median(signatures.map(\.duration)), rotation: median(signatures.map(\.rotation)))
     }
+    /// Turning faster than this is arm movement rather than a tap.
+    public var maxRotation: Double { min(3, max(0.65, reference.rotation * 2.5)) }
     public func matches(_ candidate: TapSignature) -> Bool {
         guard version == 1, sampleCount >= 6, reference.peak >= 0.018,
               reference.energy > 0, reference.duration > 0 else { return false }
@@ -40,7 +42,7 @@ public struct TapProfile: Codable, Sendable {
         let energyRatio = candidate.energy / reference.energy
         let widthRatio = candidate.duration / reference.duration
         return (0.45...2.2).contains(peakRatio) && (0.25...3.5).contains(energyRatio) &&
-            (0.4...2.2).contains(widthRatio) && candidate.rotation <= min(3, max(0.65, reference.rotation * 2.5))
+            (0.4...2.2).contains(widthRatio) && candidate.rotation <= maxRotation
     }
 }
 
@@ -60,9 +62,14 @@ public struct TapDetector: Sendable {
     private var quietSince: Double?
     private var armedUntil = -Double.infinity
     public private(set) var lastRejection = ""
+    /// High-pass vibration of the latest sample, in g.
+    public private(set) var pulse = 0.0
     private var suppressUntil = -Double.infinity
     private var candidate: (start: Double, peak: Double, sum: Double, count: Int, rotation: Double, activeEnd: Double)?
     public var isCandidateActive: Bool { candidate != nil }
+    public func isSuppressed(at time: Double) -> Bool { time < suppressUntil }
+    /// The last rejection as a reason with numbers, for the local journal.
+    public var rejectionSummary: String { lastRejection.hasPrefix("unsettled") ? "tooLong "+lastRejection.dropFirst(10) : lastRejection }
     public init() {}
     public mutating func suppress(until: Double) {
         suppressUntil = until; candidate = nil; quietSince = nil; armedUntil = -Double.infinity
@@ -84,7 +91,7 @@ public struct TapDetector: Sendable {
         }
         let a = 1 - exp(-dt / 0.045)
         lowPass = low + (sample.acceleration - low) * a
-        let pulse = (sample.acceleration - lowPass!).magnitude
+        let pulse = (sample.acceleration - lowPass!).magnitude; self.pulse = pulse
         let rotation = sample.rotation.magnitude
         guard sample.time >= suppressUntil else { return nil }
 
@@ -106,7 +113,7 @@ public struct TapDetector: Sendable {
                 candidate = nil; suppressUntil = sample.time + refractoryPeriod; quietSince = nil; armedUntil = -Double.infinity
                 let duration = max(0.02, current.activeEnd - current.start)
                 guard settled, duration <= 0.41 else {
-                    lastRejection = "unsettled peak=\(current.peak) duration=\(duration) pulse=\(pulse)"
+                    lastRejection = String(format: "unsettled peak=%.3f len=%.2f rot=%.2f",current.peak,duration,current.rotation)
                     return .rejected
                 }
                 return .candidate(.init(peak: current.peak, energy: sqrt(current.sum / Double(current.count)),

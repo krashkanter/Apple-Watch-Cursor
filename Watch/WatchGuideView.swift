@@ -83,20 +83,27 @@ struct WatchTapView: View {
     let progress: TapProgress
     let level: Double // 1 is the needed strength.
     let cancel: () -> Void
-    private var good: Bool { [.practiced,.accepted,.done].contains(progress.outcome) }
+    private var title: String {
+        switch progress.outcome {
+        case .holdStill, .tooEarly: return "Hold still"
+        case .tryOne: return "Try one tap"
+        case .doubleReady: return "Double-tap"
+        default: return "\(progress.count) of \(progress.goal)"+(progress.isDoubleStep ? " doubles" : "")
+        }
+    }
     var body: some View {
         VStack(spacing: 6) {
-            Text(progress.outcome == .holdStill ? "Hold still" : progress.outcome == .tryOne ? "Try one tap" : "\(progress.count) of \(GuidedTapSession.needed)")
+            Text(title)
                 .font(.system(.title2,design: .rounded).weight(.bold)).lineLimit(1).minimumScaleFactor(0.6).foregroundStyle(accent)
             HStack(spacing: 4) {
-                ForEach(0..<GuidedTapSession.needed,id: \.self) { i in
+                ForEach(0..<progress.goal,id: \.self) { i in
                     Image(systemName: i < progress.count ? "checkmark.circle.fill" : "circle").font(.system(size: 15)).foregroundStyle(i < progress.count ? accent : .white.opacity(0.5))
                 }
             }.accessibilityHidden(true)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.18))
-                    Capsule().fill(level >= 1 && progress.outcome != .tooHard ? accent : .orange).frame(width: min(g.size.width,max(0,level*g.size.width/2)))
+                    Capsule().fill(level >= 1 && !progress.isTooHard ? accent : .orange).frame(width: min(g.size.width,max(0,level*g.size.width/2)))
                     Rectangle().fill(.white).frame(width: 2).offset(x: g.size.width/2-1)
                 }
             }.frame(height: 12).accessibilityLabel("Tap strength")

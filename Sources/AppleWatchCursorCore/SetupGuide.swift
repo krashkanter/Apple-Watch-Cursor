@@ -33,17 +33,19 @@ public struct WatchReport: Equatable, Sendable {
     /// The runtime session that keeps sensors going with a dimmed display is active.
     public var staysAwake: Bool
     public var dimmed: Bool
-    public init(wrist: WristSetup = .init(),tapsReady: Bool = false,staysAwake: Bool = false,dimmed: Bool = false) {
-        self.wrist = wrist; self.tapsReady = tapsReady; self.staysAwake = staysAwake; self.dimmed = dimmed
+    /// The saved calibration also knows this wearer's double tap.
+    public var doubleReady: Bool
+    public init(wrist: WristSetup = .init(),tapsReady: Bool = false,staysAwake: Bool = false,dimmed: Bool = false,doubleReady: Bool = false) {
+        self.wrist = wrist; self.tapsReady = tapsReady; self.staysAwake = staysAwake; self.dimmed = dimmed; self.doubleReady = doubleReady
     }
     public var payload: (x: Double,y: Double) {
-        let bits = (wrist.isRight ? 1 : 0) | (wrist.crownOnLeft ? 2 : 0) | (tapsReady ? 4 : 0) | (staysAwake ? 8 : 0) | (dimmed ? 16 : 0)
+        let bits = (wrist.isRight ? 1 : 0) | (wrist.crownOnLeft ? 2 : 0) | (tapsReady ? 4 : 0) | (staysAwake ? 8 : 0) | (dimmed ? 16 : 0) | (doubleReady ? 32 : 0)
         return (Double(bits)/255,0)
     }
     public init?(_ frame: CommandFrame) {
-        guard frame.kind == .watchReport, let bits = GuidePayload.byte(frame.x), bits < 32, frame.y == 0 else { return nil }
+        guard frame.kind == .watchReport, let bits = GuidePayload.byte(frame.x), bits < 64, frame.y == 0 else { return nil }
         self.init(wrist: .init(isRight: bits & 1 != 0,crownOnLeft: bits & 2 != 0),tapsReady: bits & 4 != 0,
-                  staysAwake: bits & 8 != 0,dimmed: bits & 16 != 0)
+                  staysAwake: bits & 8 != 0,dimmed: bits & 16 != 0,doubleReady: bits & 32 != 0)
     }
 }
 
@@ -51,6 +53,7 @@ public struct WatchReport: Equatable, Sendable {
 public struct TapProgress: Equatable, Sendable {
     public enum Outcome: UInt8, Sendable {
         case holdStill, tryOne, practiced, accepted, tooSoft, tooHard, moved, tooLong, tooFast, uneven, waiting, done, stopped
+        case tooEarly, doubleReady, doubleGood, doubleOne, doubleSlow, doubleUnclear, doubleMoved, doubleHard, doubleSoft, doubleWaiting
     }
     public var outcome: Outcome
     public var count: Int
@@ -80,17 +83,35 @@ public struct TapProgress: Equatable, Sendable {
         case .tooFast: return "Leave a short pause between taps."
         case .uneven: return "A few taps felt different, so those are being replaced."
         case .waiting: return "No tap felt yet. Tap firmly, and check the band is snug."
-        case .done: return "Your tap is learned."
+        case .done: return "Single and double taps are learned."
         case .stopped: return "Stopped. Start again when you're ready."
+        case .tooEarly: return "A little early! Keep your hand still first, then tap."
+        case .doubleReady: return "Now double-tap, at your normal speed."
+        case .doubleGood: return count == 1 ? "Got both taps. Relax, then again." : "Got both taps."
+        case .doubleOne: return "That felt like one tap. Tap twice, with a tiny pause between."
+        case .doubleSlow: return "Those were two separate taps. Make them a little quicker."
+        case .doubleUnclear: return "Your two taps blend into one. Leave a slightly bigger gap: tap… tap."
+        case .doubleMoved: return "Your arm moved. Keep it still and double-tap again."
+        case .doubleHard: return "Too strong. Double-tap a little softer."
+        case .doubleSoft: return "Too soft. Double-tap a little firmer."
+        case .doubleWaiting: return "No double tap felt yet. Tap twice with finger and thumb."
         }
     }
     /// Reached the needed level without being too much.
-    public var isStrengthGood: Bool { strength >= 1 && outcome != .tooHard }
+    public var isStrengthGood: Bool { strength >= 1 && !isTooHard }
+    public var isTooHard: Bool { outcome == .tooHard || outcome == .doubleHard }
     public var strengthText: String {
-        if outcome == .tooHard { return "too strong" }
+        if isTooHard { return "too strong" }
         return strength <= 0 ? "none yet" : strength >= 1 ? "strong enough ✓" : "\(Int(strength*100))% of the needed strength"
     }
-    public var isProblem: Bool { [.tooSoft,.tooHard,.moved,.tooLong,.tooFast,.uneven,.waiting].contains(outcome) }
+    public var isProblem: Bool {
+        [.tooSoft,.tooHard,.moved,.tooLong,.tooFast,.uneven,.waiting,.tooEarly,
+         .doubleOne,.doubleSlow,.doubleUnclear,.doubleMoved,.doubleHard,.doubleSoft,.doubleWaiting].contains(outcome)
+    }
+    public var isGood: Bool { [.practiced,.accepted,.doubleGood,.done].contains(outcome) }
+    /// The second half: pairs are being counted instead of single taps.
+    public var isDoubleStep: Bool { outcome == .done || outcome.rawValue >= Outcome.doubleReady.rawValue }
+    public var goal: Int { isDoubleStep ? DoubleTapRule.pairs : GuidedTapSession.needed }
 }
 
 enum GuidePayload {

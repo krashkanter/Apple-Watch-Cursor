@@ -23,6 +23,9 @@ struct MacContentView: View {
                     if !model.permission && !model.practiceOnly {
                         Button("Allow Accessibility…") { model.requestPermission() }
                     }
+                    if model.shouldRedoTaps {
+                        Button("Redo taps for a better double tap…") { model.openSetup(.taps) }.buttonStyle(.borderless).font(.caption).foregroundStyle(.orange)
+                    }
                     if model.hasAxisCalibration { Label("Pointing is set up", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(mint) }
                 }
             }

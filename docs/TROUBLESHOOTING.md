@@ -16,6 +16,12 @@ For installation failures, check the physical Watch destination, Xcode device su
 
 Read the orange line: it says what was measured. Swing the whole forearm from your elbow, past the number shown, then come back. If you are told the hold is shaky, rest your elbow on the desk; the limit also relaxes after three and six seconds. If the two swings are "too close", make the right swing flatter. A rejected swing never erases a finished one or the saved mapping.
 
+## Double tap does not switch the mouse
+
+Open setup on the Mac, choose **Redo taps** and double-tap at your normal speed when asked. Taps saved before double taps were learned keep working, but only recognize pairs roughly 0.7 to 0.8 seconds apart. Keep the arm still: a shake while the wrist turns never counts. Very quick pairs, under about 0.3 seconds apart, look too much like a single tap to be safe, so setup asks for a slightly bigger gap. Double-tapping much slower than you taught it gives two clicks instead.
+
+`tap-events.json` in the Watch app's Documents folder says why each tap did or did not count, with strengths and timing.
+
 ## The Watch detects taps but Mac does not click
 
 First enable **Practice in preview** and check whether the dot flashes red and the received-tap counter increases. That feedback is independent of Accessibility and live input authorization.

@@ -4,11 +4,15 @@ public struct TapCalibration: Codable, Sendable {
     public let version: Int
     public let threshold: Double
     public let profile: TapProfile
+    /// Missing in calibrations made before double taps were learned. Those keep working as they did.
+    public var double: DoubleTapRule?
+    /// The rule, unless it was saved with a margin too thin to trust.
+    public var doubleRule: DoubleTapRule? { double.flatMap { $0.isValid ? $0 : nil } }
     public var isValid: Bool {
         version == 1 && threshold.isFinite && (0.008...0.5).contains(threshold) && profile.sampleCount >= 6
     }
-    public init(threshold: Double, profile: TapProfile) {
-        version = 1; self.threshold = threshold; self.profile = profile
+    public init(threshold: Double, profile: TapProfile,double: DoubleTapRule? = nil) {
+        version = 1; self.threshold = threshold; self.profile = profile; self.double = double
     }
 }
 

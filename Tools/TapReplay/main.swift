@@ -7,7 +7,8 @@ struct Recording: Decodable {
 }
 
 let args = CommandLine.arguments
-guard args.count >= 2 else { fatalError("Usage: TapReplay RECORDING.json [THRESHOLD]") }
+guard args.count >= 2 else { fatalError("Usage: TapReplay RECORDING.json [THRESHOLD] | TapReplay --pairs RECORDING.json CALIBRATION.json") }
+if args[1] == "--pairs", args.count >= 4 { try PairReplay.run(recording: args[2],calibration: args[3]); exit(0) }
 let recording = try JSONDecoder().decode(Recording.self, from: Data(contentsOf: URL(fileURLWithPath: args[1])))
 var detector = TapDetector()
 if args.count >= 3, let value = Double(args[2]) { detector.threshold = value }

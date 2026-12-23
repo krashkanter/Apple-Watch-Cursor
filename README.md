@@ -87,7 +87,7 @@ xcodebuild -project AppleWatchCursor.xcodeproj -scheme AppleWatchCursorWatch \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-Expected results: **70 tests, 0 failures**, then **BUILD SUCCEEDED** for each app. These commands compile both apps but do not install or launch them. Return to the signed Xcode steps above for device testing. See the [clean-checkout verification record](docs/BUILD-VALIDATION.md).
+Expected results: **136 tests, 0 failures**, then **BUILD SUCCEEDED** for each app. These commands compile both apps but do not install or launch them. Return to the signed Xcode steps above for device testing. See the [clean-checkout verification record](docs/BUILD-VALIDATION.md).
 
 ### 2. Connect once
 
@@ -105,7 +105,7 @@ Use **Allow Accessibility…** in the Mac app, then enable the app in **System S
 
 ### Taps
 
-Click **Start**, hold still for a moment, then tap your index finger on your thumb: once to practice, then six times at your own pace. The bar shows each tap's strength against the level that is needed. Good taps are kept when one is too soft. The recording stays on the Watch.
+Click **Start**, hold still for a moment, then tap your index finger on your thumb: once to practice, six single taps at your own pace, then four double taps at your normal speed. The bar shows each tap's strength against the level that is needed. Good taps are kept when one is too soft. The recording stays on the Watch.
 
 ### Pointing
 
@@ -125,7 +125,7 @@ Rest a practice dot on four targets and try a tap. If a direction feels backward
 | --- | --- |
 | Move wrist/forearm | Move the cursor on the **primary Mac display** |
 | Index finger → thumb, once | Left click after a brief decision delay |
-| Two finger taps, about half a second apart | Enter or exit mouse mode; the pair produces no clicks |
+| Two finger taps at the speed you taught it | Enter or exit mouse mode; the pair produces no clicks |
 | **Recenter** on Watch | Hold still briefly to set neutral and center the pointer |
 | **Pause** on Watch, Mac, or Mac menu bar | Stop control; Watch Pause also stops its sensors |
 | **Get ready** on Watch | Resume after manually pausing |
@@ -150,7 +150,7 @@ All runtime communication is local Bluetooth LE. There is no telemetry or intern
 
 - Watch motion permission supplies rotation and acceleration. Six-tap calibration stores a short raw motion recording in the Watch app’s Documents folder.
 - Device trust, calibration and preferences stay in local app storage.
-- Local connection journals keep at most 100 events. They contain state/errors, aggregate frame counts, tap outcomes and swing geometry summaries, not session tokens or raw motion samples.
+- Local connection journals keep at most 100 events, and the Watch keeps up to 300 tap events (strengths, timing and why a tap was rejected). They contain state/errors, aggregate frame counts, tap outcomes and swing geometry summaries, not session tokens or raw motion samples.
 - The Mac journal is at `~/Library/Application Support/Apple-Watch-Cursor/connection-events.json`; the Watch journal is in its app Documents folder.
 
 See [troubleshooting and removal](docs/TROUBLESHOOTING.md) for reset and uninstall instructions. Never attach personal sensor recordings or complete device diagnostics to a public issue without reviewing them.
@@ -161,7 +161,7 @@ See [troubleshooting and removal](docs/TROUBLESHOOTING.md) for reset and uninsta
 swift test
 ```
 
-The shared Swift package has **70 tests** for motion mapping, tap processing, calibration, Bluetooth frames, stale-input handling and gesture switching. Native app builds and hardware checks are separate; see [verification](docs/BUILD-VALIDATION.md) and the [hardware evaluation plan](docs/HARDWARE-VALIDATION.md).
+The shared Swift package has **136 tests** for motion mapping, tap processing, calibration, Bluetooth frames, stale-input handling and gesture switching. Native app builds and hardware checks are separate; see [verification](docs/BUILD-VALIDATION.md) and the [hardware evaluation plan](docs/HARDWARE-VALIDATION.md).
 
 | Folder | Purpose |
 | --- | --- |

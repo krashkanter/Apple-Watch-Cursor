@@ -43,7 +43,11 @@ struct WatchContentView: View {
                     Text(model.link.state).font(.caption2).foregroundStyle(accent)
                     Button("Get ready") { model.startPointing() }
                         .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black).disabled(!model.canStart)
-                    Button(model.profile == nil ? "Teach my tap" : "Teach taps again") {
+                    if model.shouldRedoTaps {
+                        Text("Double tap works better now. Redo taps once to teach it yours.")
+                            .font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center).fixedSize(horizontal: false,vertical: true)
+                    }
+                    Button(model.profile == nil ? "Teach my tap" : "Redo taps") {
                         showCalibration = true
                     }
                     Button(model.link.isPaired ? "Connection" : "Connect to Mac") { showConnect = true }
@@ -95,7 +99,7 @@ private struct WatchCalibrationView: View {
             VStack(spacing: 10) {
                 Text("Teach my tap").font(.headline)
                 Image(systemName: "hand.pinch").font(.largeTitle).foregroundStyle(accent).accessibilityHidden(true)
-                Text("Snug band, \(model.wrist.isRight ? "right" : "left") hand resting. Hold still, then tap index finger on thumb: one to practice, then six at your own pace.")
+                Text("Snug band, \(model.wrist.isRight ? "right" : "left") hand resting. Hold still, then tap index finger on thumb: one to practice, then six single taps. After that, four double taps at your normal speed.")
                     .font(.footnote).multilineTextAlignment(.center)
                 Button("Start") { dismiss(); model.beginCalibration() }.buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black)
                 if model.calibrationIssue { Text(model.message).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center) }

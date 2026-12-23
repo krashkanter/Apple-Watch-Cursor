@@ -42,8 +42,7 @@ final class WatchPilotModel: ObservableObject {
     private var idleCheck: Task<Void, Never>?
     private let motion = CMMotionManager()
     private var mapper = PointerMapper()
-    private var detector = TapDetector()
-    private var gestures = TapGestureRecognizer()
+    private var interpreter = TapInterpreter(calibration: nil)
     private var pendingClickTarget: PointerPose?
     private var lastGestureSample: Double?
     private var latest: MotionSample?
@@ -61,12 +60,14 @@ final class WatchPilotModel: ObservableObject {
     private var calibrationTimeout: Task<Void, Never>?
     private var recordingSamples: [MotionSample] = []
     private let calibrationKey = "Apple-Watch-Cursor.guidedTapCalibration.v1"
-    private var calibrationThreshold = 0.025
+    private var calibration: TapCalibration?
+    /// Taps saved by an earlier version keep working, but don't know this wearer's double tap.
+    var shouldRedoTaps: Bool { calibration.map { $0.doubleRule == nil } ?? false }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: calibrationKey),
            let saved = try? JSONDecoder().decode(TapCalibration.self, from: data), saved.isValid {
-            profile = saved.profile; calibrationThreshold = saved.threshold
+            profile = saved.profile; calibration = saved
         }
         // Display the actual hardware identifier even when its marketing name isn't in a lookup table.
         var system = utsname(); uname(&system)
@@ -114,7 +115,7 @@ final class WatchPilotModel: ObservableObject {
         }
         link.onMouseModeChanged = { [weak self] enabled in
             guard let self else { return }
-            self.gestures.cancelPending(); self.pendingClickTarget = nil
+            self.interpreter.cancelPending(); self.pendingClickTarget = nil
             if enabled, self.isRunning, self.mode != .axes { self.recenter() }
             self.awake.progress(at: self.now); self.updateRuntime()
         }
@@ -211,7 +212,7 @@ final class WatchPilotModel: ObservableObject {
 
     private func sendReport() {
         guard link.isPaired, link.guide != nil else { lastReport = nil; return }
-        let report = WatchReport(wrist: wrist,tapsReady: profile != nil,staysAwake: runtime.isRunning,dimmed: dimmed)
+        let report = WatchReport(wrist: wrist,tapsReady: profile != nil,staysAwake: runtime.isRunning,dimmed: dimmed,doubleReady: calibration?.doubleRule != nil)
         guard report != lastReport else { return }
         lastReport = report; link.send(.watchReport,x: report.payload.x,y: report.payload.y)
     }
@@ -262,7 +263,7 @@ final class WatchPilotModel: ObservableObject {
     func recenter() {
         guard isRunning, mode != .axes else { return }
         mode = .recentering; centering = CenteringGate(start: now,hasDeadline: link.hostEnabled); stayedOff = false
-        detector.suppress(until: now+1); gestures.reset(); pendingClickTarget = nil
+        interpreter.suppress(until: now+1); interpreter.resetGestures(); pendingClickTarget = nil
         mapper.reset(); pendingMoves = []
         message = "Hold still to recenter…"
     }
@@ -270,7 +271,7 @@ final class WatchPilotModel: ObservableObject {
     func pause(send: Bool = true, reason: String = "paused") {
         link.recordLifecycle("input.pause.\(reason)")
         calibrationTimeout?.cancel(); calibrationTimeout = nil
-        gestures.reset(); pendingClickTarget = nil; lastGestureSample = nil
+        interpreter.resetGestures(); pendingClickTarget = nil; lastGestureSample = nil
         motion.stopAccelerometerUpdates(); motion.stopDeviceMotionUpdates()
         if mode == .recording { saveRecording(reason: reason) }
         if send && isRunning { link.send(.pause) }
@@ -326,7 +327,7 @@ final class WatchPilotModel: ObservableObject {
 
     private func applyCalibration(_ calibration: TapCalibration) {
         guard calibration.isValid else { return }
-        profile = calibration.profile; calibrationThreshold = calibration.threshold; calibrationCount = GuidedTapSession.needed
+        profile = calibration.profile; self.calibration = calibration; calibrationCount = GuidedTapSession.needed
         if let data = try? JSONEncoder().encode(calibration) { UserDefaults.standard.set(data, forKey: calibrationKey) }
     }
 
@@ -334,13 +335,12 @@ final class WatchPilotModel: ObservableObject {
         guard motion.isAccelerometerAvailable && motion.isDeviceMotionAvailable else {
             mode = .paused; message = "Motion sensors unavailable. Use a physical Apple Watch."; return
         }
-        detector.reset(); detector.threshold = calibrationThreshold; detector.refractoryPeriod = 0.12
-        gestures.reset(); pendingClickTarget = nil; lastGestureSample = nil
+        interpreter = TapInterpreter(calibration: calibration); pendingClickTarget = nil; lastGestureSample = nil
         mapper.reset(); mapper.horizontalRange = .pi; mapper.verticalRange = .pi
         latest = nil; sampleTimes = []; pendingMoves = []; lastStableOffset = .zero; lastStableOrientation = nil
         freezeUntil = 0; lastSend = 0; sensorRate = 0
         startedAt = ProcessInfo.processInfo.systemUptime; lastTelemetry = 0
-        detector.suppress(until: startedAt + 0.8)
+        interpreter.suppress(until: startedAt + 0.8)
         if mode == .axes {
             // Pose calibration needs orientation, not the high-rate raw stream
             // used to recognize finger vibrations. Avoid cross-stream joins.
@@ -374,7 +374,7 @@ final class WatchPilotModel: ObservableObject {
     private func process(_ sample: MotionSample) {
         guard sample.isFinite, mode != .paused else { return }
         if let lastGestureSample, sample.time-lastGestureSample > 0.1 {
-            gestures.reset(); pendingClickTarget = nil
+            interpreter.resetGestures(); pendingClickTarget = nil
         }
         lastGestureSample = sample.time
         latest = sample
@@ -407,15 +407,15 @@ final class WatchPilotModel: ObservableObject {
             return
         }
         if mode == .recording {
-            recordingSamples.append(sample); if recordingSamples.count > 6000 { recordingSamples.removeFirst(1000) }
+            recordingSamples.append(sample); if recordingSamples.count > 9000 { recordingSamples.removeFirst(1000) }
             let news = tapSession.process(sample)
             if sample.time-lastGaugeUpdate >= 1.0/20 { lastGaugeUpdate = sample.time; gauge.tapLevel = tapSession.level }
             if let news {
-                if [.practiced,.accepted,.done].contains(news.outcome) { awake.progress(at: now) }
+                if news.isGood || news.outcome == .doubleReady { awake.progress(at: now) }
                 gauge.taps = news; calibrationCount = news.count; sendTaps(news)
                 if let learned = tapSession.calibration {
                     applyCalibration(learned); pause(reason: "complete"); sendReport()
-                    message = "Your tap is learned"; haptic(.success); standBySoon()
+                    message = "Your taps are learned"; haptic(.success); standBySoon()
                 }
             }
             return
@@ -425,7 +425,7 @@ final class WatchPilotModel: ObservableObject {
             case .centered:
                 mapper.recenter(yaw: sample.yaw, pitch: sample.pitch, time: sample.time)
                 lastStableOffset = .zero; lastStableOrientation = sample.orientation
-                detector.suppress(until: sample.time+0.6)
+                interpreter.suppress(until: sample.time+0.6)
                 link.send(.recenter, orientation: sample.orientation); mode = .pointing; link.recordLifecycle("pointing.centered")
                 // Keep the reason on screen when the mouse was just refused.
                 if !stayedOff { message = "Tap twice to turn the mouse on or off" }
@@ -441,31 +441,28 @@ final class WatchPilotModel: ObservableObject {
             return
         }
 
-        if let observation = detector.process(sample) {
-            switch observation {
+        let waiting = interpreter.pendingSince
+        for event in interpreter.process(sample) {
+            switch event {
             case .began:
-                gestures.began(time: sample.time)
                 freezeUntil = sample.time + 0.12
                 pendingMoves = [] // Discard the buffered lead-in to a finger pulse.
-            case .candidate(let signature):
-                if mode == .pointing, profile?.matches(signature) == true {
-                    link.send(.click); tapCount += 1; awake.progress(at: now)
-                    let previousTarget = pendingClickTarget
-                    let action = gestures.recognized(time: sample.time)
-                    if let action { sendGesture(action,target: previousTarget) }
-                    pendingClickTarget = gestures.hasPendingTap ? .init(offset: lastStableOffset,orientation: lastStableOrientation) : nil
-                    message = action == .toggleControl ? "Switching mouse mode…" : "Finger tap detected · \(tapCount)"
-                } else if let action = gestures.rejected(time: sample.time) { sendGesture(action,target: pendingClickTarget); pendingClickTarget = nil }
-            case .rejected:
-                if let action = gestures.rejected(time: sample.time) { sendGesture(action,target: pendingClickTarget); pendingClickTarget = nil }
+            case .detected:
+                link.send(.click); tapCount += 1; awake.progress(at: now)
+                message = "Finger tap detected · \(tapCount)"
+            case .action(let action):
+                sendGesture(action,target: pendingClickTarget)
+                if action == .toggleControl { message = "Switching mouse mode…"; awake.progress(at: now) }
+            case .note(let name,let detail): link.recordTap(name,detail)
             }
         }
-
-        guard mode == .pointing else { return }
-        if let action = gestures.poll(time: sample.time) {
-            sendGesture(action,target: pendingClickTarget); pendingClickTarget = nil
+        // A click belongs where the cursor was when its tap was felt.
+        if interpreter.pendingSince != waiting {
+            pendingClickTarget = interpreter.pendingSince == nil ? nil : .init(offset: lastStableOffset,orientation: lastStableOrientation)
         }
-        if detector.isCandidateActive { freezeUntil = sample.time+0.12 }
+
+        guard mode == .pointing else { return } // Sending can end in a pause.
+        if interpreter.isCandidateActive { freezeUntil = sample.time+0.12 }
         // Keep mapper timestamps live during the click freeze without forwarding a disturbed position.
         guard let offset = mapper.update(yaw: sample.yaw, pitch: sample.pitch, time: sample.time) else { return }
         guard sample.time > freezeUntil else {

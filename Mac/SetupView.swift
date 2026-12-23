@@ -48,7 +48,10 @@ struct SetupView: View {
     @ViewBuilder private var secondary: some View {
         switch model.setupPage {
         case .connect: EmptyView()
-        case .taps: if model.tapsReady == true && !model.tapsRunning { Button("Redo taps") { model.beginTaps() } }
+        case .taps:
+            if model.tapsRunning { EmptyView() }
+            else if model.shouldRedoTaps { Button("Keep current") { model.showPage(.pointing) } }
+            else if model.tapsReady == true { Button("Redo taps") { model.beginTaps() } }
         case .pointing: if model.hasAxisCalibration && model.pointingState == .idle { Button("Keep current") { model.showPage(.tryIt) } }
         case .tryIt: Button("Redo pointing") { model.showPage(.pointing) }
         case .live: Button("Finish without starting") { model.showSetup = false }
@@ -62,6 +65,7 @@ struct SetupView: View {
             else { Button("Continue") { model.showPage(.taps) }.disabled(!model.paired) }
         case .taps:
             if model.tapsRunning { Button("Listening…") {}.disabled(true) }
+            else if model.shouldRedoTaps { Button("Redo taps") { model.beginTaps() }.disabled(!model.paired) }
             else if model.tapsReady != false { Button("Continue") { model.showPage(.pointing) }.disabled(!model.paired) }
             else { Button(model.tapProgress?.outcome == .stopped ? "Start again" : "Start") { model.beginTaps() }.disabled(!model.paired) }
         case .pointing:
@@ -123,25 +127,28 @@ private struct TapsPage: View {
     var body: some View {
         if let taps = model.tapProgress, taps.outcome != .stopped {
             VStack(spacing: 20) {
-                Label(taps.advice,systemImage: taps.outcome == .done || taps.outcome == .accepted ? "checkmark.circle.fill" : taps.isProblem ? "exclamationmark.circle.fill" : "hand.pinch")
+                Label(taps.advice,systemImage: taps.isGood ? "checkmark.circle.fill" : taps.isProblem ? "exclamationmark.circle.fill" : "hand.pinch")
                     .font(.system(size: 24,weight: .bold,design: .rounded)).multilineTextAlignment(.center)
                     .foregroundStyle(taps.isProblem ? .orange : taps.outcome == .done ? mint : .white)
                     .fixedSize(horizontal: false,vertical: true).frame(minHeight: 60)
                 HStack(spacing: 12) {
-                    ForEach(0..<GuidedTapSession.needed,id: \.self) { i in
+                    ForEach(0..<taps.goal,id: \.self) { i in
                         Image(systemName: i < taps.count ? "checkmark.circle.fill" : "circle").font(.system(size: 30)).foregroundStyle(i < taps.count ? mint : .secondary)
                     }
-                }.accessibilityElement(children: .ignore).accessibilityLabel("\(taps.count) of \(GuidedTapSession.needed) taps learned")
+                }.accessibilityElement(children: .ignore).accessibilityLabel("\(taps.count) of \(taps.goal) \(taps.isDoubleStep ? "double taps" : "taps") learned")
                 StrengthBar(taps: taps).frame(width: 420)
                 Text("Follow along here or on your Watch. Take your time: there's no beat to keep.").font(.callout).foregroundStyle(.secondary)
             }
+        } else if model.shouldRedoTaps {
+            PageText(icon: "hand.pinch",title: "Redo taps",
+                     detail: "Double tap can now learn your own speed. Click Redo taps and keep your hand still: one practice tap, six single taps, then four double taps at your normal speed. Your current taps stay until the new ones are finished, and pointing isn't changed.")
         } else if model.tapsReady == true {
-            PageText(icon: "checkmark.circle.fill",title: "Your tap is learned",detail: "Tap your index finger on your thumb to click. You can redo this any time.",good: true)
+            PageText(icon: "checkmark.circle.fill",title: "Your taps are learned",detail: "Tap your index finger on your thumb to click, twice to turn the mouse on or off. You can redo this any time.",good: true)
         } else if model.tapsReady == nil {
             PageText(icon: "hand.pinch",title: "Teach it your tap",detail: "On your Watch, choose Teach my tap. When it's done, click Continue.")
         } else {
             PageText(icon: "hand.pinch",title: model.tapProgress == nil ? "Teach it your tap" : "Stopped",
-                     detail: "Rest your \(model.wristName.replacingOccurrences(of: " wrist",with: "")) hand. After a short hold, tap your index finger on your thumb: once to practice, then six times at your own pace.")
+                     detail: "Rest your \(model.wristName.replacingOccurrences(of: " wrist",with: "")) hand. After a short hold, tap your index finger on your thumb: once to practice, six single taps, then four double taps at your normal speed.")
         }
     }
 }

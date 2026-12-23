@@ -309,11 +309,11 @@ final class GuidedTapSessionTests: XCTestCase {
         XCTAssertEqual(run(&s,1.3,peak: 0.35).map(\.outcome),[.practiced])
         for i in 1...6 {
             let updates = run(&s,1+Double(i)*0.4,peak: 0.3+Double(i%3)*0.05)
-            XCTAssertEqual(updates.first?.outcome,i == 6 ? .done : .accepted); XCTAssertEqual(updates.first?.count,i)
+            XCTAssertEqual(updates.first?.outcome,.accepted); XCTAssertEqual(updates.first?.count,i)
             XCTAssertGreaterThan(updates.first?.strength ?? 0,1)
+            if i == 6 { XCTAssertEqual(updates.last?.outcome,.doubleReady); XCTAssertEqual(updates.last?.count,0) }
         }
-        let result = try XCTUnwrap(s.calibration)
-        XCTAssertTrue(result.isValid); XCTAssertGreaterThanOrEqual(result.threshold,0.025)
+        XCTAssertNil(s.calibration,"Nothing may replace the saved taps before double taps are learned"); XCTAssertTrue(s.isLearningDoubles)
     }
     func testWeakTapGetsAdviceAndGoodTapsAreKept() {
         var s = GuidedTapSession(); _ = run(&s,2.2); _ = run(&s,1.3,peak: 0.35)
@@ -344,7 +344,9 @@ final class GuidedTapSessionTests: XCTestCase {
         XCTAssertNil(s.calibration); XCTAssertEqual(s.progress.outcome,.uneven); XCTAssertLessThan(s.progress.count,6)
     }
     func testLearnedProfileIgnoresOrdinaryMovement() throws {
+        func pair(_ s: inout GuidedTapSession) { _ = run(&s,0.5,peak: 0.35); _ = run(&s,1.6,peak: 0.35) }
         var s = GuidedTapSession(); _ = run(&s,2.2); for _ in 0..<7 { _ = run(&s,1.3,peak: 0.35) }
+        for _ in 0..<4 { pair(&s) }
         let learned = try XCTUnwrap(s.calibration)
         var detector = TapDetector(); detector.threshold = learned.threshold; detector.refractoryPeriod = 0.12
         var clicks = 0
@@ -355,6 +357,13 @@ final class GuidedTapSessionTests: XCTestCase {
             if case .candidate(let x) = detector.process(.init(time: t,acceleration: a,rotation: r,yaw: 0,pitch: 0)), learned.profile.matches(x) { clicks += 1 }
         }
         XCTAssertEqual(clicks,0)
+        var live = TapInterpreter(calibration: learned), actions = 0
+        for i in 0..<6000 {
+            let t = Double(i)/100
+            let a = Vector3(0.12*sin(t*3),0.02*sin(t*19),-1+0.1*sin(t*5)), r = Vector3(0.9*sin(t*2),0.5*sin(t*3),0)
+            for case .action in live.process(.init(time: t,acceleration: a,rotation: r,yaw: 0,pitch: 0)) { actions += 1 }
+        }
+        XCTAssertEqual(actions,0)
     }
 }
 
@@ -391,11 +400,11 @@ final class GuideWireTests: XCTestCase {
             let data = try XCTUnwrap(CommandFrame(kind: kind,session: 1,sequence: 1,x: p.x,y: p.y).encode())
             XCTAssertEqual(data.count,14); return try XCTUnwrap(CommandFrame(data: data))
         }
-        for bits in 0..<32 {
-            let report = WatchReport(wrist: .init(isRight: bits&1 != 0,crownOnLeft: bits&2 != 0),tapsReady: bits&4 != 0,staysAwake: bits&8 != 0,dimmed: bits&16 != 0)
+        for bits in 0..<64 {
+            let report = WatchReport(wrist: .init(isRight: bits&1 != 0,crownOnLeft: bits&2 != 0),tapsReady: bits&4 != 0,staysAwake: bits&8 != 0,dimmed: bits&16 != 0,doubleReady: bits&32 != 0)
             XCTAssertEqual(WatchReport(try wire(.watchReport,report.payload)),report)
         }
-        for raw in UInt8(0)...12 {
+        for raw in UInt8(0)...22 {
             for count in 0...6 {
                 let p = TapProgress(outcome: try XCTUnwrap(.init(rawValue: raw)),count: count,strength: 1.5)
                 let back = try XCTUnwrap(TapProgress(try wire(.tapProgress,p.payload)))
@@ -403,7 +412,7 @@ final class GuideWireTests: XCTestCase {
                 XCTAssertFalse(back.advice.isEmpty)
             }
         }
-        XCTAssertNil(WatchReport(try wire(.watchReport,(32.0/255,0)))); XCTAssertNil(WatchReport(try wire(.watchReport,(-0.5,0))))
+        XCTAssertNil(WatchReport(try wire(.watchReport,(64.0/255,0)))); XCTAssertNil(WatchReport(try wire(.watchReport,(-0.5,0))))
         XCTAssertNil(WatchReport(try wire(.watchReport,(0.5/255,0)))); XCTAssertNil(TapProgress(try wire(.tapProgress,(7.0/255,0))))
         XCTAssertNil(TapProgress(try wire(.tapProgress,(1,0)))); XCTAssertNil(TapProgress(try wire(.tapProgress,(0,-0.1))))
         XCTAssertNil(TapProgress(try wire(.watchReport,(0,0))))
