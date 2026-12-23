@@ -26,6 +26,8 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
     /// Nil until the Mac shows that it understands guided setup.
     @Published private(set) var guide: GuideState?
     var onGuide: ((GuideState) -> Void)?
+    var onTuning: ((TuningRequest) -> Void)?
+    private var lastTuning: TuningRequest?
     private let journal = ConnectionJournal(component: "Watch Bluetooth")
     private let tapJournal = ConnectionJournal(component: "Watch taps",file: "tap-events.json",limit: 300)
     private var manager: CBCentralManager?
@@ -301,6 +303,7 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
             if gesturesArmed != status.gesturesArmed || (status.gesturesArmed && (firstPairedStatus || capabilityChanged)) {
                 gesturesArmed = status.gesturesArmed; onGestureArmRequested?(gesturesArmed)
             }
+            if status.tuning != lastTuning { lastTuning = status.tuning; if let request = lastTuning { onTuning?(request) } }
             if modeChanged { onMouseModeChanged?(hostEnabled) }
             if guideChanged, let guide { onGuide?(guide) }
         } else if isPaired {

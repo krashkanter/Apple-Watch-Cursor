@@ -13,7 +13,7 @@ public struct CommandFrame: Equatable, Sendable {
         case axisSample = 7, angularMove = 8, axisCalibrationReady = 9
         case singleClick = 10, toggleControl = 11, pose = 12, axisPose = 13
         // Sent only when the Mac's status announced guided setup.
-        case watchReport = 14, tapProgress = 15
+        case watchReport = 14, tapProgress = 15, tapTuning = 16
         public var supportsOrientation: Bool { self == .pose || self == .axisPose || self == .singleClick || self == .recenter }
         public var requiresOrientation: Bool { self == .pose || self == .axisPose }
         public var isMovement: Bool { self == .move || self == .angularMove || self == .axisSample || self == .pose || self == .axisPose }
@@ -95,24 +95,27 @@ public struct HostStatus: Equatable, Sendable {
     public var gesturesArmed: Bool
     public var supportsOrientation: Bool
     public var guide: GuideState?
-    public init(paired: Bool = false, enabled: Bool = false, accessibility: Bool = false, session: UInt32 = 0, approvalPending: Bool = false, axisCalibrationRequest: UInt8 = 0, gesturesArmed: Bool = false, supportsOrientation: Bool = false, guide: GuideState? = nil) {
+    /// Only sent with a guide, and only after the Watch reported its own tuning.
+    public var tuning: TuningRequest?
+    public init(paired: Bool = false, enabled: Bool = false, accessibility: Bool = false, session: UInt32 = 0, approvalPending: Bool = false, axisCalibrationRequest: UInt8 = 0, gesturesArmed: Bool = false, supportsOrientation: Bool = false, guide: GuideState? = nil, tuning: TuningRequest? = nil) {
         self.paired = paired; self.enabled = enabled; self.accessibility = accessibility; self.session = session
         self.approvalPending = approvalPending
         self.axisCalibrationRequest = axisCalibrationRequest
-        self.gesturesArmed = gesturesArmed; self.supportsOrientation = supportsOrientation; self.guide = guide
+        self.gesturesArmed = gesturesArmed; self.supportsOrientation = supportsOrientation; self.guide = guide; self.tuning = tuning
     }
     public func encode() -> Data {
         let flags: UInt8 = (paired ? 1 : 0) | (enabled ? 2 : 0) | (accessibility ? 4 : 0) | (approvalPending ? 8 : 0) | (gesturesArmed ? 16 : 0) | (supportsOrientation ? 32 : 0) | (guide != nil ? 64 : 0)
         var bytes = [2, flags] + (0..<4).map { UInt8(truncatingIfNeeded: session >> ($0*8)) }
-        if let guide { bytes.append(axisCalibrationRequest); bytes += guide.bytes }
+        if let guide { bytes.append(axisCalibrationRequest); bytes += guide.bytes; if let tuning { bytes += tuning.bytes } }
         else if axisCalibrationRequest != 0 { bytes.append(axisCalibrationRequest) }
         return Data(bytes)
     }
     public init?(data: Data) {
         let b = Array(data); guard b.count >= 6, b[0] == 2, b[1] < 128 else { return nil }
         if b[1]&64 != 0 {
-            guard b.count == 10, let guide = GuideState(bytes: b[7...]) else { return nil }
+            guard b.count == 10 || b.count == 12, let guide = GuideState(bytes: b[7..<10]) else { return nil }
             self.guide = guide
+            if b.count == 12 { guard let t = TuningRequest(bytes: Array(b[10...])) else { return nil }; tuning = t }
         } else { guard b.count <= 7 else { return nil }; guide = nil }
         paired = b[1]&1 != 0; enabled = b[1]&2 != 0; accessibility = b[1]&4 != 0
         approvalPending = b[1]&8 != 0

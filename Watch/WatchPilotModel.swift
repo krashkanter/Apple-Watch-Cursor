@@ -61,8 +61,14 @@ final class WatchPilotModel: ObservableObject {
     private var recordingSamples: [MotionSample] = []
     private let calibrationKey = "Apple-Watch-Cursor.guidedTapCalibration.v1"
     private var calibration: TapCalibration?
+    private let tuningKey = "Apple-Watch-Cursor.tapTuning.v1"
+    /// Set with the sliders on the Mac. Nil means the learned times.
+    private var tuning: TapTuning?
+    /// A learned double tap always goes through the tuning, so its own values are the starting point.
+    private var effectiveTuning: TapTuning? { tuning ?? (calibration?.double == nil ? nil : TapTuning(learned: calibration)) }
+    private var tuningReported = false
     /// Taps saved by an earlier version keep working, but don't know this wearer's double tap.
-    var shouldRedoTaps: Bool { calibration.map { $0.doubleRule == nil } ?? false }
+    var shouldRedoTaps: Bool { calibration != nil && effectiveTuning == nil }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: calibrationKey),
@@ -75,6 +81,7 @@ final class WatchPilotModel: ObservableObject {
         device = withUnsafePointer(to: &system.machine) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: machineCapacity) { String(cString: $0) }
         }
+        if let data = UserDefaults.standard.data(forKey: tuningKey) { tuning = try? JSONDecoder().decode(TapTuning.self,from: data) }
         readWrist()
         runtime.onChange = { [weak self] event in
             guard let self else { return }
@@ -86,7 +93,7 @@ final class WatchPilotModel: ObservableObject {
         link.onDisconnect = { [weak self] in
             guard let self else { return }
             // Also while paused: an open setup page may be what is holding the session.
-            self.guideIsStale = true; self.updateRuntime()
+            self.guideIsStale = true; self.lastReport = nil; self.tuningReported = false; self.updateRuntime()
             guard self.isRunning else { return }
             self.pause(send: false); self.message = "Connection lost. Reconnecting automatically."
         }
@@ -119,6 +126,7 @@ final class WatchPilotModel: ObservableObject {
             if enabled, self.isRunning, self.mode != .axes { self.recenter() }
             self.awake.progress(at: self.now); self.updateRuntime()
         }
+        link.onTuning = { [weak self] in self?.tune($0) }
         link.onGuide = { [weak self] in self?.follow($0) }
         link.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
         // An in-place upgrade can learn from the user's already recorded six cues.
@@ -210,9 +218,25 @@ final class WatchPilotModel: ObservableObject {
         }
     }
 
+    private func tune(_ request: TuningRequest) {
+        if case .set(let value) = request {
+            tuning = value
+            if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data,forKey: tuningKey) }
+        } else { clearTuning() }
+        interpreter.tune(effectiveTuning); pendingClickTarget = nil
+        link.recordTap("tuning",effectiveTuning.map { String(format: "single=%.2f window=%.2f",$0.single,$0.window) } ?? "learned")
+        sendReport()
+    }
+    private func clearTuning() { tuning = nil; UserDefaults.standard.removeObject(forKey: tuningKey); tuningReported = false }
+
     private func sendReport() {
-        guard link.isPaired, link.guide != nil else { lastReport = nil; return }
-        let report = WatchReport(wrist: wrist,tapsReady: profile != nil,staysAwake: runtime.isRunning,dimmed: dimmed,doubleReady: calibration?.doubleRule != nil)
+        guard link.isPaired, link.guide != nil else { lastReport = nil; tuningReported = false; return }
+        if !tuningReported {
+            tuningReported = true
+            let now = effectiveTuning ?? TapTuning(learned: calibration)
+            link.send(.tapTuning,x: now.payload.x,y: now.payload.y)
+        }
+        let report = WatchReport(wrist: wrist,tapsReady: profile != nil,staysAwake: runtime.isRunning,dimmed: dimmed,doubleReady: effectiveTuning != nil)
         guard report != lastReport else { return }
         lastReport = report; link.send(.watchReport,x: report.payload.x,y: report.payload.y)
     }
@@ -335,7 +359,7 @@ final class WatchPilotModel: ObservableObject {
         guard motion.isAccelerometerAvailable && motion.isDeviceMotionAvailable else {
             mode = .paused; message = "Motion sensors unavailable. Use a physical Apple Watch."; return
         }
-        interpreter = TapInterpreter(calibration: calibration); pendingClickTarget = nil; lastGestureSample = nil
+        interpreter = TapInterpreter(calibration: calibration,tuning: effectiveTuning); pendingClickTarget = nil; lastGestureSample = nil
         mapper.reset(); mapper.horizontalRange = .pi; mapper.verticalRange = .pi
         latest = nil; sampleTimes = []; pendingMoves = []; lastStableOffset = .zero; lastStableOrientation = nil
         freezeUntil = 0; lastSend = 0; sensorRate = 0
@@ -414,7 +438,7 @@ final class WatchPilotModel: ObservableObject {
                 if news.isGood || news.outcome == .doubleReady { awake.progress(at: now) }
                 gauge.taps = news; calibrationCount = news.count; sendTaps(news)
                 if let learned = tapSession.calibration {
-                    applyCalibration(learned); pause(reason: "complete"); sendReport()
+                    clearTuning(); applyCalibration(learned); pause(reason: "complete"); sendReport()
                     message = "Your taps are learned"; haptic(.success); standBySoon()
                 }
             }

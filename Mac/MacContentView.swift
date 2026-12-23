@@ -72,6 +72,8 @@ struct MacContentView: View {
                             .accessibilityLabel("Up and down speed")
                         Text(String(format: "%.1f×", model.verticalGain)).font(.system(.caption, design: .monospaced))
                     }
+                    Divider()
+                    TuningSection(model: model)
                     Button("Pause") { model.disable() }.controlSize(.large).frame(maxWidth: .infinity)
                 }.padding(22).frame(width: 310).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
                 VStack(alignment: .leading, spacing: 14) {
@@ -110,6 +112,31 @@ struct MacContentView: View {
             Text(number).font(.system(.caption, design: .monospaced)).foregroundStyle(mint)
             Text(title).font(.headline)
         }
+    }
+}
+
+private struct TuningSection: View {
+    @ObservedObject var model: MacPilotModel
+    var body: some View {
+        VStack(alignment: .leading,spacing: 8) {
+            Text("Tuning").font(.headline)
+            row("Single tap time",model.tapTuning?.single,TapTuning.singleRange) { model.setTuning(single: $0) }
+            row("Double tap time",model.tapTuning?.window,TapTuning.windowRange) { model.setTuning(window: $0) }
+            Button("Reset to learned") { model.resetTuning() }.controlSize(.small).disabled(model.tapTuning == nil)
+            Toggle("Pointer acceleration",isOn: $model.acceleration).toggleStyle(.checkbox).font(.caption)
+            HStack(spacing: 8) {
+                Text("Strength").font(.caption)
+                Slider(value: $model.accelerationStrength,in: 0...1).accessibilityLabel("Acceleration strength")
+                Text("\(Int((model.accelerationStrength*100).rounded()))%").font(.system(.caption,design: .monospaced))
+            }.disabled(!model.acceleration)
+        }
+    }
+    private func row(_ title: String,_ value: Double?,_ range: ClosedRange<Double>,_ set: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption)
+            Slider(value: Binding(get: { value ?? range.lowerBound },set: set),in: range).accessibilityLabel(title)
+            Text(value.map { String(format: "%.2f s",$0) } ?? "–").font(.system(.caption,design: .monospaced))
+        }.disabled(value == nil)
     }
 }
 

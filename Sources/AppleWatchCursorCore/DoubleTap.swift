@@ -57,6 +57,14 @@ public struct DoubleTapRule: Codable, Equatable, Sendable {
         singleHigh >= Self.singleReach && singleHigh < doubleLow && doubleLow < doubleHigh && doubleHigh < 3 &&
         Self.windowLimits.contains(pairWindow) && (0.5...3).contains(maxRotation)
     }
+    /// Set by hand. The wearer decides the margin, but one burst still has only one meaning.
+    init(tuning: TapTuning,calibration: TapCalibration) {
+        let learned = calibration.double
+        singleHigh = tuning.single; singleTypical = min(learned?.singleTypical ?? tuning.single*0.7,tuning.single)
+        doubleLow = tuning.single+0.02; doubleHigh = max(learned?.doubleHigh ?? 0,tuning.single+tuning.window+0.3)
+        pairWindow = tuning.window; typicalGap = learned?.typicalGap ?? 0.3
+        maxRotation = min(3,max(0.5,learned?.maxRotation ?? calibration.profile.maxRotation))
+    }
     /// Nil when the two can't be told apart reliably.
     public init?(singles: [Double],singleLength: Double,doubles: [TapBurst.Shape],maxRotation: Double) {
         let sorted = singles.sorted()
@@ -93,7 +101,8 @@ public struct TapInterpreter: Sendable {
     private var detector: TapDetector
     private let threshold: Double
     private let profile: TapProfile?
-    private let rule: DoubleTapRule?
+    private var rule: DoubleTapRule?
+    private let calibration: TapCalibration?
     private var gestures = TapGestureRecognizer()
     private var burst: TapBurst?
     private var matched = 0
@@ -103,10 +112,17 @@ public struct TapInterpreter: Sendable {
     private var lastDetected: Double?
     private var lastNote = -Double.infinity
 
-    public init(calibration: TapCalibration?) {
+    public init(calibration: TapCalibration?,tuning: TapTuning? = nil) {
+        self.calibration = calibration
         threshold = calibration?.threshold ?? 0.025; profile = calibration?.profile
         rule = calibration?.doubleRule
         detector = TapDetector(); detector.threshold = threshold; detector.refractoryPeriod = 0.12
+        if let tuning { tune(tuning) }
+    }
+    /// Applies at once and drops a half-finished gesture.
+    public mutating func tune(_ tuning: TapTuning?) {
+        cancelPending()
+        rule = calibration.flatMap { c in tuning.map { DoubleTapRule(tuning: $0,calibration: c) } ?? c.doubleRule }
     }
     public var isCandidateActive: Bool { detector.isCandidateActive }
     /// When the tap that may become a click was felt. The click belongs where the cursor was then.

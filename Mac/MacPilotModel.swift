@@ -81,6 +81,12 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     private var axisProfile: AxisCalibrationProfile?
     private var orientationProfile: OrientationCalibrationProfile?
     private var orientationNeutral: Quaternion?
+    /// The Watch owns these. Nil until it reports them.
+    @Published private(set) var tapTuning: TapTuning?
+    private var tuningRequest: TuningRequest?
+    private var accelerator = PointerAccelerator()
+    @Published var acceleration = false { didSet { UserDefaults.standard.set(acceleration,forKey: "pointerAcceleration"); accelerator.reset(to: filteredOrientationOffset) } }
+    @Published var accelerationStrength = 0.5 { didSet { UserDefaults.standard.set(accelerationStrength,forKey: "pointerAccelerationStrength") } }
     private var filteredOrientationOffset = PointerOffset.zero
     private var lastOrientationPacket = 0.0
     private let orientationProfileKey = "Apple-Watch-Cursor.orientationCalibration.v1"
@@ -121,10 +127,12 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
 
     override init() {
         super.init()
-        UserDefaults.standard.register(defaults: ["flipHorizontal": true, "flipVertical": false, "verticalGain": 2.0])
+        UserDefaults.standard.register(defaults: ["flipHorizontal": true, "flipVertical": false, "verticalGain": 2.0, "pointerAccelerationStrength": 0.5])
         flipHorizontal = UserDefaults.standard.bool(forKey: "flipHorizontal")
         flipVertical = UserDefaults.standard.bool(forKey: "flipVertical")
         verticalGain = min(4, max(0.5, UserDefaults.standard.double(forKey: "verticalGain")))
+        acceleration = UserDefaults.standard.bool(forKey: "pointerAcceleration")
+        accelerationStrength = min(1,max(0,UserDefaults.standard.double(forKey: "pointerAccelerationStrength")))
         trustedWatch = UserDefaults.standard.string(forKey: "trustedWatch").flatMap(UUID.init(uuidString:))
         hasTrustedWatch = trustedWatch != nil
         journal.record("app.started", detail: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown")
@@ -298,6 +306,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         journal.record("bluetooth.unsubscribed")
+        if gate.central == central.identifier { tapTuning = nil; tuningRequest = nil }
         subscribers.removeValue(forKey: central.identifier)
         lastStatuses[central.identifier] = nil; pendingStatuses.remove(central.identifier)
         if pendingRequest?.central.identifier == central.identifier { pendingRequest = nil; approvalPending = false }
@@ -397,6 +406,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
                 filteredOrientationOffset.y += (target.y-filteredOrientationOffset.y)*a
                 lastOrientationPacket = now; next = filteredOrientationOffset
             }
+            if acceleration { next = accelerator.move(to: next,target: target,dt: now-lastMotion,strength: accelerationStrength) }
             lastMotion = now
             if enabled && !practiceOnly { pointer.move(x: next.x, y: next.y) }
             guard now-lastOffsetUpdate >= 1.0/30 else { return }
@@ -405,7 +415,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         case .recenter:
             guard !axisActive else { return }
             if let q = frame.orientation { orientationNeutral = q }
-            filteredOrientationOffset = .zero; lastOrientationPacket = now
+            filteredOrientationOffset = .zero; lastOrientationPacket = now; accelerator.reset()
             latestOrientation = frame.orientation; offset = .zero; event = "Recentered"; lastMotion = now
             if enabled && !practiceOnly { pointer.move(x: 0, y: 0) }
         case .click:
@@ -423,7 +433,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
             journal.record("tap.single",detail: outcome.rawValue)
             switch outcome {
             case .liveClick:
-                let target = mapPointer(frame)
+                let mapped = mapPointer(frame), target = acceleration ? accelerator.place(of: mapped) : mapped
                 pointer.move(x: target.x,y: target.y); pointer.click(x: target.x,y: target.y); mouseClickCount += 1
                 event = "Finger tap → click"
             case .practice: event = "Single tap · practice click"
@@ -459,6 +469,10 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
             guard let report = WatchReport(frame) else { return }
             if report != watch { journal.record("watch.report",detail: "\(report.wrist.name); taps=\(report.tapsReady); doubles=\(report.doubleReady); staysAwake=\(report.staysAwake); dimmed=\(report.dimmed)") }
             watch = report; session.setWrist(report.wrist)
+        case .tapTuning:
+            guard let value = TapTuning(frame) else { return }
+            tapTuning = value; tuningRequest = nil; publishStatus()
+            journal.record("tuning.reported",detail: String(format: "single=%.2f window=%.2f",value.single,value.window))
         case .tapProgress:
             guard tapsRunning, let progress = TapProgress(frame) else { return }
             tapProgress = progress
@@ -513,6 +527,15 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         journal.record("taps.requested"); publishStatus()
     }
 
+    func setTuning(single: Double? = nil,window: Double? = nil) {
+        guard paired, let old = tapTuning else { return }
+        let new = TapTuning(single: single ?? old.single,window: window ?? old.window)
+        guard new != old else { return }
+        tapTuning = new; tuningRequest = .set(new); publishStatus()
+    }
+    /// The Watch answers with its learned times.
+    func resetTuning() { guard paired, tapTuning != nil else { return }; tuningRequest = .useLearned; publishStatus() }
+
     func restartPractice() { practice = TargetPractice(); practiceTaps = 0; practiceDoubleTap = false; recenterHere() }
 
     func goLive() { practiceOnly = false; setEnabled(true) }
@@ -520,7 +543,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     /// Makes the current arm pose the middle of the screen.
     func recenterHere() {
         guard let latestOrientation, now-lastMotion < 1 else { return }
-        orientationNeutral = latestOrientation; filteredOrientationOffset = .zero; offset = .zero
+        orientationNeutral = latestOrientation; filteredOrientationOffset = .zero; offset = .zero; accelerator.reset()
     }
 
     func beginPointing() {
@@ -620,7 +643,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     private func status(for central: UUID) -> HostStatus {
         if gate.central == central {
             return .init(paired: true, enabled: enabled, accessibility: permission, session: gate.session, axisCalibrationRequest: axisRequest, gesturesArmed: gestureStandby, supportsOrientation: true,
-                         guide: guideVersion > 0 ? guide : nil)
+                         guide: guideVersion > 0 ? guide : nil,tuning: guideVersion > 0 ? tuningRequest : nil)
         }
         if let pendingRequest, pendingRequest.central.identifier == central {
             return .init(session: pendingRequest.frame.session, approvalPending: true)
