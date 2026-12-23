@@ -4,7 +4,7 @@
 
 **Your wrist moves the cursor. Your fingers do the clicking.**
 
-A native Apple Watch + Mac experiment for pointing with your right wrist,
+A native Apple Watch + Mac experiment for pointing with your wrist (left or right),
 clicking with an index-finger-to-thumb tap, and switching mouse mode with a double tap.
 
 [Setup](#setup) · [Calibration](#calibration) · [Controls](#controls) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Developer preview](https://github.com/intelc/Apple-Watch-Cursor/releases)
@@ -22,7 +22,7 @@ clicking with an index-finger-to-thumb tap, and switching mouse mode with a doub
 
 ```mermaid
 flowchart LR
-    A["Apple Watch · right wrist"] --> B["3D wrist orientation → pointing\nAcceleration vibration → finger taps"]
+    A["Apple Watch · either wrist"] --> B["3D wrist orientation → pointing\nAcceleration vibration → finger taps"]
     B -->|Local Bluetooth LE| C["Mac companion"]
     C --> D["Practice preview"]
     C -->|"Mouse mode + Accessibility"| E["Primary display cursor"]
@@ -37,7 +37,7 @@ The Watch connects directly to the Mac. There is no cloud service, camera, micro
 | Requirement | Details |
 | --- | --- |
 | Mac | macOS 14 or later, Bluetooth enabled |
-| Apple Watch | watchOS 10 or later, worn snugly on your **right wrist**; physically tested on Series 10 |
+| Apple Watch | watchOS 10 or later, worn snugly on **either wrist**; physically tested on Series 10 (right wrist) |
 | Xcode | Full Xcode with SDK/device support for your Watch; verified build environment: Xcode 27.1 |
 | Signing | Your Apple account in Xcode, a development team, and Developer Mode on the Watch |
 | Time | A source build, two short calibrations, and a preview test |
@@ -101,35 +101,23 @@ Use **Allow Accessibility…** in the Mac app, then enable the app in **System S
 
 ## Calibration
 
-There are two separate calibrations: one learns your finger tap; the other learns how your arm movement maps to the screen. Keep the Watch display awake throughout both.
+**Set up…** on the Mac guides you through five pages: **Connect → Taps → Pointing → Try it → Go live**. It opens by itself the first time. The Watch shows the same instruction, so you can follow either screen. The real cursor cannot move until the last page.
 
-### Teach your finger tap · Watch
+### Taps
 
-1. Wear the band snugly on your right wrist. Open **Calibrate finger taps → Begin calibration**.
-2. Hold your wrist still at **READY**.
-3. Tap your index finger against your thumb once at each of the **six numbered cues**.
-4. Wait for the saved profile. A failed recalibration keeps the previous working profile.
+Click **Start**, hold still for a moment, then tap your index finger on your thumb: once to practice, then six times at your own pace. The bar shows each tap's strength against the level that is needed. Good taps are kept when one is too soft. The recording stays on the Watch.
 
-The 12-second recording stays on the Watch. This is an experimental vibration detector, so check both missed taps and accidental detections in Practice.
+### Pointing
 
-### Teach your pointing directions · Mac
+Click **Start** and rest your forearm anywhere comfortable. When the ring fills, swing **down** past 15° and come back. Then rest, swing **right** and come back. That's all.
 
-Click **Calibrate pointing…** on Mac and follow the animation from **your perspective**:
+The gauge shows the measured rotation of your arm from rest, in degrees, on both screens. If a swing is too small, goes the wrong way, or is mostly a wrist twist, you are told what was measured and can go again; after two short tries 11° is enough. Finished swings are kept if the Watch drops out, and each can be redone on its own.
 
-| Step | Movement |
-| --- | --- |
-| 1 | Top → bottom |
-| 2 | Bottom → top |
-| 3 | Left → right |
-| 4 | Right → left |
+Your comfortable reach (limited to 18–35° from rest) becomes the edge of the screen. Cancelling keeps the previous mapping. **Recenter** changes the resting pose without repeating setup.
 
-**Watch the demonstration → use the setup countdown to reach the starting end → hold still → wait for green “GO — MOVE NOW” → sweep → hold briefly at the end.**
+### Try it
 
-A check mark confirms each detected sweep, then the next step starts automatically. No Return key or capture button is needed. Use your comfortable **elbow-centered arc**, including for horizontal movement. The calibration uses full 3D rotation; you do not need a straight line in space.
-
-After four valid sweeps, the mapping saves automatically and the dialog shows **Ready**. Click **Done**, settle into a comfortable neutral pose, and wait for **Mouse standby** on the Watch. **You are ready to go.** A double finger tap enters mouse mode.
-
-Calibration learns direction and range, then resets Flip X, Flip Y and Y sensitivity to neutral. Recenter changes the neutral pose without repeating calibration. Cancelled or failed pointing calibration preserves the previous mapping.
+Rest a practice dot on four targets and try a tap. If a direction feels backwards, tick **Reverse left/right** or **Reverse up/down**.
 
 ## Controls
 
@@ -140,7 +128,7 @@ Calibration learns direction and range, then resets Flip X, Flip Y and Y sensiti
 | Two finger taps, about half a second apart | Enter or exit mouse mode; the pair produces no clicks |
 | **Recenter** on Watch | Hold still briefly to set neutral and center the pointer |
 | **Pause** on Watch, Mac, or Mac menu bar | Stop control; Watch Pause also stops its sensors |
-| **Arm mouse gestures** on Watch | Resume after manually pausing |
+| **Get ready** on Watch | Resume after manually pausing |
 | Escape with the Mac window focused | Pause control |
 | **Practice in preview** on Mac | Try movement and tap feedback without posting mouse events |
 
@@ -150,10 +138,10 @@ A single click waits about half a second to distinguish it from a mode-changing 
 
 ## Known limits
 
-- **Display dimming is the main runtime limitation.** Continuous wrist-down/background control is unresolved. Keeping the app frontmost longer does not guarantee continued sensor delivery. See [display and connection troubleshooting](docs/TROUBLESHOOTING.md).
+- **Display dimming.** A physical-therapy runtime session is requested during setup, while the mouse is on, and for up to ten minutes of standby, so sensing can continue with a dimmed display. watchOS limits it to one hour and may refuse or end it; it uses extra battery, which has not been measured. After ten idle minutes, wake the Watch before double tapping. See [display and connection troubleshooting](docs/TROUBLESHOOTING.md).
 - Rotation drives pointing. Pure translation while keeping the Watch orientation fixed is not tracked like an optical mouse. Acceleration is available and is used for tap vibration detection.
 - Other hand vibrations can resemble a tap. Accuracy across people, false-click frequency, latency and battery cost have not been quantified. A 10/10 live tap check on one setup is not an accuracy benchmark.
-- Only the primary display is controlled. Left-wrist use and other Watch models have not been physically validated.
+- Only the primary display is controlled. Left-wrist pointing is covered by simulated tests only; accuracy on other Watch models has not been measured.
 - Device trust is a prototype. The protocol is not audited for hostile Bluetooth peers; see [security notes](SECURITY.md).
 
 ## Privacy and permissions
@@ -162,7 +150,7 @@ All runtime communication is local Bluetooth LE. There is no telemetry or intern
 
 - Watch motion permission supplies rotation and acceleration. Six-tap calibration stores a short raw motion recording in the Watch app’s Documents folder.
 - Device trust, calibration and preferences stay in local app storage.
-- Local connection journals keep at most 100 events. They contain state/errors, aggregate frame counts, tap outcomes and sweep geometry summaries, not session tokens or raw motion samples.
+- Local connection journals keep at most 100 events. They contain state/errors, aggregate frame counts, tap outcomes and swing geometry summaries, not session tokens or raw motion samples.
 - The Mac journal is at `~/Library/Application Support/Apple-Watch-Cursor/connection-events.json`; the Watch journal is in its app Documents folder.
 
 See [troubleshooting and removal](docs/TROUBLESHOOTING.md) for reset and uninstall instructions. Never attach personal sensor recordings or complete device diagnostics to a public issue without reviewing them.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- One guided setup on the Mac (Connect, Taps, Pointing, Try it, Go live), mirrored on the Watch with haptics.
+- Pointing needs two swings from any comfortable rest instead of four matched sweeps, with live measured degrees, a hold ring, signal state and per-swing Redo. Finished swings survive a dropout.
+- Taps are learned at your own pace; good taps are kept and weak ones get specific advice.
+- Left and right wrists are detected. Pointing no longer skews when you face another way after setup. Profiles saved by 0.6 keep working.
+- A runtime session keeps sensing with a dimmed display during setup, while the mouse is on, and for ten minutes of standby.
+
 ## 0.6.0 — Developer preview
 
 - First public source and Mac developer package under the name Apple-Watch-Cursor (formerly WristPilot).

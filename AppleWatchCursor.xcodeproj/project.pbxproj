@@ -18,6 +18,9 @@
 		A432C2DA3F605D89EB8B12B3 /* AppleWatchCursorCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5FED62A680945B16DFC8C02C /* AppleWatchCursorCore */; };
 		DF540659CBF1954464804E57 /* AppleWatchCursorWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6862FFF7C85489BB065B337 /* AppleWatchCursorWatchApp.swift */; };
 		E1DFBD31C42BF6F15483714F /* AppleWatchCursorCore in Frameworks */ = {isa = PBXBuildFile; productRef = 19C9095493C74549CB02E041 /* AppleWatchCursorCore */; };
+		5E7A00000000000000000A02 /* SetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7A00000000000000000A01 /* SetupView.swift */; };
+		5E7A00000000000000000B02 /* WatchGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7A00000000000000000B01 /* WatchGuideView.swift */; };
+		5E7A00000000000000000C02 /* WatchRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7A00000000000000000C01 /* WatchRuntime.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,6 +36,9 @@
 		ECFB0CC24454C0A54E8C610B /* MacContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacContentView.swift; sourceTree = "<group>"; };
 		FCAABEDBE9B69A67A8B014B1 /* MacPilotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPilotModel.swift; sourceTree = "<group>"; };
 		FD2419E8FAA43DC6CC2E582D /* Apple-Watch-Cursor */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "Apple-Watch-Cursor"; path = .; sourceTree = SOURCE_ROOT; };
+		5E7A00000000000000000A01 /* SetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupView.swift; sourceTree = "<group>"; };
+		5E7A00000000000000000B01 /* WatchGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchGuideView.swift; sourceTree = "<group>"; };
+		5E7A00000000000000000C01 /* WatchRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRuntime.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -61,6 +67,8 @@
 				C6862FFF7C85489BB065B337 /* AppleWatchCursorWatchApp.swift */,
 				D156A58000FE9A6EBF01F9DA /* WatchContentView.swift */,
 				35A9A37DC6E2DCB4B5C9FE94 /* WatchLink.swift */,
+				5E7A00000000000000000B01 /* WatchGuideView.swift */,
+				5E7A00000000000000000C01 /* WatchRuntime.swift */,
 				31CB192749D37F1249DFE190 /* WatchPilotModel.swift */,
 			);
 			path = Watch;
@@ -92,6 +100,7 @@
 				ECFB0CC24454C0A54E8C610B /* MacContentView.swift */,
 				FCAABEDBE9B69A67A8B014B1 /* MacPilotModel.swift */,
 				A384D95C662F952C67BB1611 /* PointerController.swift */,
+				5E7A00000000000000000A01 /* SetupView.swift */,
 			);
 			path = Mac;
 			sourceTree = "<group>";
@@ -194,6 +203,8 @@
 				DF540659CBF1954464804E57 /* AppleWatchCursorWatchApp.swift in Sources */,
 				6E40A5F6FBE14ADA73349E2D /* WatchContentView.swift in Sources */,
 				5008BAE747E0029CC9EAC604 /* WatchLink.swift in Sources */,
+				5E7A00000000000000000B02 /* WatchGuideView.swift in Sources */,
+				5E7A00000000000000000C02 /* WatchRuntime.swift in Sources */,
 				9BCD44B9503DA9DD67FABD00 /* WatchPilotModel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -207,6 +218,7 @@
 				6950D94761952A767324403C /* MacContentView.swift in Sources */,
 				07E39B6B43BF0EE931D593E5 /* MacPilotModel.swift in Sources */,
 				79840C898667096014BDB621 /* PointerController.swift in Sources */,
+				5E7A00000000000000000A02 /* SetupView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -290,7 +302,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.yiheng.wristpilot.mac;
+				DEVELOPMENT_TEAM = P5DWD8J245;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.yashshetty.applewatchcursor.mac;
 				PRODUCT_NAME = "Apple-Watch-Cursor";
 				SDKROOT = macosx;
 			};
@@ -301,7 +314,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = "Config/Watch-Info.plist";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.yiheng.wristpilot.watch;
+				DEVELOPMENT_TEAM = P5DWD8J245;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.yashshetty.applewatchcursor.watch;
 				SDKROOT = watchos;
 				SKIP_INSTALL = NO;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -313,7 +327,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = "Config/Watch-Info.plist";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.yiheng.wristpilot.watch;
+				DEVELOPMENT_TEAM = P5DWD8J245;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.yashshetty.applewatchcursor.watch;
 				SDKROOT = watchos;
 				SKIP_INSTALL = NO;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -390,7 +405,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.yiheng.wristpilot.mac;
+				DEVELOPMENT_TEAM = P5DWD8J245;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.yashshetty.applewatchcursor.mac;
 				PRODUCT_NAME = "Apple-Watch-Cursor";
 				SDKROOT = macosx;
 			};

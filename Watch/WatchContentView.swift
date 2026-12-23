@@ -7,6 +7,18 @@ struct WatchContentView: View {
     @State private var showConnect = false
     @State private var showCalibration = false
     var body: some View {
+        Group {
+            if model.mode == .axes { WatchGuideScreen(model: model,gauge: model.gauge) }
+            else if model.isRecording && !showCalibration { WatchGuideScreen(model: model,gauge: model.gauge) }
+            else { home }
+        }
+        .onChange(of: model.mode) { _, mode in
+            if mode == .axes || mode == .recording { showConnect = false; showCalibration = false }
+        }
+        .sheet(isPresented: $showConnect) { WatchConnectionView(model: model) }
+        .sheet(isPresented: $showCalibration) { WatchCalibrationView(model: model) }
+    }
+    private var home: some View {
         ScrollView {
             VStack(spacing: 10) {
                 HStack {
@@ -16,35 +28,28 @@ struct WatchContentView: View {
                 }.foregroundStyle(accent)
                 Image(systemName: model.isRunning ? "scope" : "hand.pinch")
                     .font(.system(size: 32, weight: .light)).foregroundStyle(accent).padding(.vertical, 2)
-                Text(model.mode == .axes ? "Follow your Mac" : model.mode == .recentering ? "Finding center" : model.isRunning ? (model.link.hostEnabled ? "Mouse ON" : "Mouse standby") : "Wrist, meet Mac.")
+                Text(model.mode == .recentering ? "Hold still" : model.isRunning ? (model.link.hostEnabled ? "Mouse ON" : "Mouse standby") : "Wrist, meet Mac.")
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
                 Text(model.message).font(.caption2).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
 
-                if model.mode == .axes {
-                    Button("Cancel calibration", role: .destructive) { model.pause() }
-                } else if model.isRunning {
+                if model.isRunning {
                     Button(action: model.recenter) { Label("Recenter", systemImage: "scope").frame(maxWidth: .infinity) }
                         .tint(accent).foregroundStyle(.black).buttonStyle(.borderedProminent)
                     Button("Pause", role: .destructive) { model.pause() }
-                    Text(model.link.hostEnabled ? "Double finger tap to exit" : "Double finger tap to enter")
-                        .font(.system(size: 10)).foregroundStyle(accent)
+                    Text(model.link.hostEnabled ? "Tap twice to turn it off" : "Tap twice to turn it on")
+                        .font(.caption2).foregroundStyle(accent)
                 } else {
-                    Text(model.link.state).font(.system(size: 10)).foregroundStyle(accent)
-                    Button("Arm mouse gestures") { model.startPointing() }
+                    Text(model.link.state).font(.caption2).foregroundStyle(accent)
+                    Button("Get ready") { model.startPointing() }
                         .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black).disabled(!model.canStart)
-                    Button(model.profile == nil ? "Calibrate finger taps" : "Recalibrate taps") {
+                    Button(model.profile == nil ? "Teach my tap" : "Teach taps again") {
                         showCalibration = true
                     }
                     Button(model.link.isPaired ? "Connection" : "Connect to Mac") { showConnect = true }
                 }
             }.padding(.horizontal, 3)
         }
-        .onChange(of: model.mode) { _, mode in
-            if mode == .axes { showConnect = false; showCalibration = false }
-        }
-        .sheet(isPresented: $showConnect) { WatchConnectionView(model: model) }
-        .sheet(isPresented: $showCalibration) { WatchCalibrationView(model: model) }
     }
 }
 
@@ -66,9 +71,19 @@ private struct WatchConnectionView: View {
                 }
                 if model.link.isPaired { Button("Done") { dismiss() }; Button("Disconnect") { model.link.disconnect() } }
                 Divider()
-                Text("\(model.device) · \(model.wrist)").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("\(model.wrist.name) · \(model.device)").font(.caption2).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Setup screens the Mac can also start.
+private struct WatchGuideScreen: View {
+    @ObservedObject var model: WatchPilotModel
+    @ObservedObject var gauge: WatchGauge
+    var body: some View {
+        if model.mode == .axes { WatchSwingView(display: gauge.swing) { model.pause() } }
+        else { WatchTapView(progress: gauge.taps,level: gauge.tapLevel,cancel: model.cancelTaps) }
     }
 }
 
@@ -76,39 +91,15 @@ private struct WatchCalibrationView: View {
     @ObservedObject var model: WatchPilotModel
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        VStack(spacing: 0) {
-            if model.isRecording {
-                VStack(spacing: 9) {
-                    Text("FOLLOW THE SIX CUES").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(accent)
-                    Text(model.cueNumber == 0 ? "READY" : "TAP \(model.cueNumber)")
-                        .font(.system(size: 36, weight: .semibold, design: .rounded)).foregroundStyle(accent)
-                    Text(model.cueNumber == 0 ? "Hold your wrist still" : "Index finger → thumb, once")
-                        .font(.caption2).multilineTextAlignment(.center)
-                    Text("\(model.sensorRate) Hz · Keep screen awake").font(.system(size: 10)).foregroundStyle(.secondary)
-                    Button("Cancel") { model.pause(reason: "cancelled") }.font(.caption)
-                }
-            } else {
-                ScrollView {
+        ScrollView {
             VStack(spacing: 10) {
-                Text("Teach your tap").font(.headline)
-                Image(systemName: "hand.pinch").font(.largeTitle).foregroundStyle(accent)
-                Text("Wear on your right wrist. Keep the band snug. Hold still at READY, then tap index finger to thumb once at each of six cues.")
-                    .font(.caption2).multilineTextAlignment(.center)
-                Text("\(model.calibrationCount) / 6")
-                    .font(.system(size: 30, weight: .medium, design: .rounded)).foregroundStyle(accent)
-                    Button(model.profile == nil ? "Begin calibration" : "Record six new taps") { model.beginCalibration() }
-                        .tint(accent)
-                    Button("Record missed taps") { model.recordMissedTaps() }
-                    Text("Saves a 12-second motion sample locally for tuning: hold still first, then tap once at each cue.")
-                        .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if model.profile != nil { Button("Done") { dismiss() } }
-                Text(model.message).font(.caption2).foregroundStyle(model.calibrationIssue ? .orange : .secondary)
-                    .multilineTextAlignment(.center)
-                Text("Experimental detector. Use Practice on Mac to check for missed or accidental taps.")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text("Teach my tap").font(.headline)
+                Image(systemName: "hand.pinch").font(.largeTitle).foregroundStyle(accent).accessibilityHidden(true)
+                Text("Snug band, \(model.wrist.isRight ? "right" : "left") hand resting. Hold still, then tap index finger on thumb: one to practice, then six at your own pace.")
+                    .font(.footnote).multilineTextAlignment(.center)
+                Button("Start") { dismiss(); model.beginCalibration() }.buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black)
+                if model.calibrationIssue { Text(model.message).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center) }
             }
-                }
-            }
-        }.onDisappear { if model.isRecording { model.pause(reason: "sheetClosed") } }
+        }
     }
 }

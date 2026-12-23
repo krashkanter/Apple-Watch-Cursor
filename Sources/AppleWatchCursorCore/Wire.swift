@@ -12,6 +12,8 @@ public struct CommandFrame: Equatable, Sendable {
         case hello = 1, move = 2, click = 3, recenter = 4, pause = 5, heartbeat = 6
         case axisSample = 7, angularMove = 8, axisCalibrationReady = 9
         case singleClick = 10, toggleControl = 11, pose = 12, axisPose = 13
+        // Sent only when the Mac's status announced guided setup.
+        case watchReport = 14, tapProgress = 15
         public var supportsOrientation: Bool { self == .pose || self == .axisPose || self == .singleClick || self == .recenter }
         public var requiresOrientation: Bool { self == .pose || self == .axisPose }
         public var isMovement: Bool { self == .move || self == .angularMove || self == .axisSample || self == .pose || self == .axisPose }
@@ -22,16 +24,18 @@ public struct CommandFrame: Equatable, Sendable {
     public var x: Double
     public var y: Double
     public var orientation: Quaternion?
-    public init(kind: Kind, session: UInt32, sequence: UInt32, x: Double = 0, y: Double = 0, orientation: Quaternion? = nil) {
+    /// Hello only. 0 is an app from before guided setup, whose hello payload was always zero.
+    public var guideVersion: UInt8
+    public init(kind: Kind, session: UInt32, sequence: UInt32, x: Double = 0, y: Double = 0, orientation: Quaternion? = nil, guideVersion: UInt8 = 0) {
         self.kind = kind; self.session = session; self.sequence = sequence
-        self.x = x; self.y = y; self.orientation = orientation
+        self.x = x; self.y = y; self.orientation = orientation; self.guideVersion = guideVersion
     }
     public func encode() -> Data? {
         guard x.isFinite, y.isFinite, abs(x) <= 1, abs(y) <= 1 else { return nil }
         var bytes: [UInt8] = [2, kind.rawValue]
         func append(_ value: UInt32) { bytes += (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0*8)) } }
         append(session); append(sequence)
-        append(kind == .hello ? 0 : UInt32(UInt16(bitPattern: Int16((x*32767).rounded()))) |
+        append(kind == .hello ? UInt32(guideVersion) : UInt32(UInt16(bitPattern: Int16((x*32767).rounded()))) |
                UInt32(UInt16(bitPattern: Int16((y*32767).rounded()))) << 16)
         if let orientation {
             guard kind.supportsOrientation, let q = orientation.unit else { return nil }
@@ -59,6 +63,8 @@ public struct CommandFrame: Equatable, Sendable {
         x = kind == .hello ? 0 : Double(Int16(bitPattern: UInt16(truncatingIfNeeded: payload))) / 32767
         y = kind == .hello ? 0 : Double(Int16(bitPattern: UInt16(truncatingIfNeeded: payload >> 16))) / 32767
         guard abs(x) <= 1, abs(y) <= 1, session != 0 else { return nil }
+        guideVersion = kind == .hello ? UInt8(truncatingIfNeeded: payload) : 0
+        guard kind != .hello || payload < 256 else { return nil }
         orientation = nil
         if b.count == 20 {
             let largest = Int(b[1] >> 6)
@@ -88,26 +94,32 @@ public struct HostStatus: Equatable, Sendable {
     public var axisCalibrationRequest: UInt8
     public var gesturesArmed: Bool
     public var supportsOrientation: Bool
-    public init(paired: Bool = false, enabled: Bool = false, accessibility: Bool = false, session: UInt32 = 0, approvalPending: Bool = false, axisCalibrationRequest: UInt8 = 0, gesturesArmed: Bool = false, supportsOrientation: Bool = false) {
+    public var guide: GuideState?
+    public init(paired: Bool = false, enabled: Bool = false, accessibility: Bool = false, session: UInt32 = 0, approvalPending: Bool = false, axisCalibrationRequest: UInt8 = 0, gesturesArmed: Bool = false, supportsOrientation: Bool = false, guide: GuideState? = nil) {
         self.paired = paired; self.enabled = enabled; self.accessibility = accessibility; self.session = session
         self.approvalPending = approvalPending
         self.axisCalibrationRequest = axisCalibrationRequest
-        self.gesturesArmed = gesturesArmed; self.supportsOrientation = supportsOrientation
+        self.gesturesArmed = gesturesArmed; self.supportsOrientation = supportsOrientation; self.guide = guide
     }
     public func encode() -> Data {
-        let flags: UInt8 = (paired ? 1 : 0) | (enabled ? 2 : 0) | (accessibility ? 4 : 0) | (approvalPending ? 8 : 0) | (gesturesArmed ? 16 : 0) | (supportsOrientation ? 32 : 0)
+        let flags: UInt8 = (paired ? 1 : 0) | (enabled ? 2 : 0) | (accessibility ? 4 : 0) | (approvalPending ? 8 : 0) | (gesturesArmed ? 16 : 0) | (supportsOrientation ? 32 : 0) | (guide != nil ? 64 : 0)
         var bytes = [2, flags] + (0..<4).map { UInt8(truncatingIfNeeded: session >> ($0*8)) }
-        if axisCalibrationRequest != 0 { bytes.append(axisCalibrationRequest) }
+        if let guide { bytes.append(axisCalibrationRequest); bytes += guide.bytes }
+        else if axisCalibrationRequest != 0 { bytes.append(axisCalibrationRequest) }
         return Data(bytes)
     }
     public init?(data: Data) {
-        let b = Array(data); guard (b.count == 6 || b.count == 7), b[0] == 2, b[1] < 64 else { return nil }
+        let b = Array(data); guard b.count >= 6, b[0] == 2, b[1] < 128 else { return nil }
+        if b[1]&64 != 0 {
+            guard b.count == 10, let guide = GuideState(bytes: b[7...]) else { return nil }
+            self.guide = guide
+        } else { guard b.count <= 7 else { return nil }; guide = nil }
         paired = b[1]&1 != 0; enabled = b[1]&2 != 0; accessibility = b[1]&4 != 0
         approvalPending = b[1]&8 != 0
         gesturesArmed = b[1]&16 != 0
         supportsOrientation = b[1]&32 != 0
         session = (0..<4).reduce(0) { $0 | UInt32(b[2+$1]) << ($1*8) }
-        axisCalibrationRequest = b.count == 7 ? b[6] : 0
+        axisCalibrationRequest = b.count >= 7 ? b[6] : 0
     }
 }
 

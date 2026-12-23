@@ -24,6 +24,10 @@
 	<string>Connect directly to Apple-Watch-Cursor on your Mac.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Read wrist movement and learn the vibration of your finger-to-thumb tap for cursor control.</string>
+	<key>WKBackgroundModes</key>
+	<array>
+		<string>physical-therapy</string>
+	</array>
 	<key>WKApplication</key>
 	<true/>
 	<key>WKWatchOnly</key>

@@ -22,7 +22,10 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
     var onDisconnect: (() -> Void)?
     var onStall: (() -> Void)?
     var onAxisCalibrationRequest: ((UInt8) -> Void)?
-    private var axisRequest: UInt8 = 0
+    private(set) var axisRequest: UInt8 = 0
+    /// Nil until the Mac shows that it understands guided setup.
+    @Published private(set) var guide: GuideState?
+    var onGuide: ((GuideState) -> Void)?
     private let journal = ConnectionJournal(component: "Watch Bluetooth")
     private var manager: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -120,7 +123,7 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
         let wasPaired = isPaired
         isPaired = false; hostEnabled = false; gesturesArmed = false; supportsOrientation = false; awaitingApproval = false
         command = nil; statusCharacteristic = nil; peripheral = nil
-        outbound.reset(); needsHello = false; axisRequest = 0
+        outbound.reset(); needsHello = false; axisRequest = 0; guide = nil
         if wasPaired { onDisconnect?() }
     }
 
@@ -183,7 +186,7 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
         guard let command, let peripheral else { return }
         if inFlight { needsHello = true; return }
         needsHello = false
-        guard let data = CommandFrame(kind: .hello, session: session, sequence: 0).encode() else { return }
+        guard let data = CommandFrame(kind: .hello, session: session, sequence: 0, guideVersion: 1).encode() else { return }
         guard outbound.beginHello() else { needsHello = true; return }
         peripheral.writeValue(data, for: command, type: .withResponse)
     }
@@ -285,6 +288,8 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
             preferredID = host.identifier
             UserDefaults.standard.set(host.identifier.uuidString, forKey: "preferredMac")
             state = !supportsOrientation ? "Open Apple-Watch-Cursor 0.6 on Mac" : status.enabled ? "Mac control enabled" : "Connected · double finger tap to start"
+            let guideChanged = guide != status.guide
+            if guideChanged { guide = status.guide }
             if status.axisCalibrationRequest != axisRequest {
                 axisRequest = status.axisCalibrationRequest
                 outbound.clearQueuedKeepingFlight()
@@ -294,13 +299,14 @@ final class WatchLink: NSObject, ObservableObject, @preconcurrency CBCentralMana
                 gesturesArmed = status.gesturesArmed; onGestureArmRequested?(gesturesArmed)
             }
             if modeChanged { onMouseModeChanged?(hostEnabled) }
+            if guideChanged, let guide { onGuide?(guide) }
         } else if isPaired {
             renewSession(rediscover: false)
         }
     }
     private func renewSession(rediscover: Bool) {
         let wasPaired = isPaired
-        isPaired = false; hostEnabled = false; awaitingApproval = false
+        isPaired = false; hostEnabled = false; awaitingApproval = false; axisRequest = 0; guide = nil
         outbound.clearQueuedKeepingFlight()
         session = .random(in: 1...UInt32.max); sequence = 0
         connectionStarted = now; replyWatchdog.resume(now: now)

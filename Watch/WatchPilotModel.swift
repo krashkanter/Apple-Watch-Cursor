@@ -4,6 +4,15 @@ import CoreMotion
 import WatchKit
 import AppleWatchCursorCore
 
+/// Setup feedback measured on this Watch. Separate from the main model and refreshed at
+/// about 20 Hz, so the screen never lags behind Bluetooth or slows the sensors.
+@MainActor
+final class WatchGauge: ObservableObject {
+    @Published fileprivate(set) var swing = GuideDisplay()
+    @Published fileprivate(set) var taps = TapProgress()
+    @Published fileprivate(set) var tapLevel = 0.0
+}
+
 @MainActor
 final class WatchPilotModel: ObservableObject {
     enum Mode: Equatable { case paused, recording, pointing, recentering, axes }
@@ -15,10 +24,20 @@ final class WatchPilotModel: ObservableObject {
     @Published private(set) var tapCount = 0
     @Published private(set) var sensorRate = 0
     @Published private(set) var device = "Apple Watch"
-    @Published private(set) var wrist = "Right wrist"
+    @Published private(set) var wrist = WristSetup()
     @Published private(set) var calibrationIssue = false
-    @Published private(set) var cueNumber = 0
-    @Published private(set) var recordingSaved = false
+    let gauge = WatchGauge()
+    private let runtime = WatchRuntime()
+    private var tapSession = GuidedTapSession()
+    private var swingDetector = SwingDetector(direction: .down)
+    private var lastGuide = GuideState()
+    private var startedTapAttempt: UInt8 = 0
+    private var lastGaugeUpdate = 0.0
+    private var lastReport: WatchReport?
+    private var dimmed = false
+    private var inBackground = false
+    private var resumeWhenActive = false
+    private var standbySince = 0.0
     private let motion = CMMotionManager()
     private var mapper = PointerMapper()
     private var detector = TapDetector()
@@ -39,8 +58,6 @@ final class WatchPilotModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var calibrationTimeout: Task<Void, Never>?
     private var recordingSamples: [MotionSample] = []
-    private var recordingOrigin: Double?
-    private var recordedCues: [Double] = []
     private let calibrationKey = "Apple-Watch-Cursor.guidedTapCalibration.v1"
     private var calibrationThreshold = 0.025
 
@@ -55,23 +72,31 @@ final class WatchPilotModel: ObservableObject {
         device = withUnsafePointer(to: &system.machine) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: machineCapacity) { String(cString: $0) }
         }
-        wrist = WKInterfaceDevice.current().wristLocation == .right ? "Right wrist" : "Set Watch orientation to Right in Settings"
+        readWrist()
+        runtime.onChange = { [weak self] event in
+            guard let self else { return }
+            self.link.recordLifecycle(event); self.sendReport()
+            if event == "runtime.willExpire" { self.message = "One hour is up. Raise your wrist to keep going." }
+            // Without the session a hidden app is suspended, so stop cleanly instead of freezing.
+            if self.inBackground, !self.runtime.isRunning { self.suspend() }
+        }
         link.onDisconnect = { [weak self] in
             guard let self, self.isRunning else { return }
             self.pause(send: false); self.message = "Connection lost. Reconnecting automatically."
         }
         link.onStall = { [weak self] in
             guard let self, self.isRunning else { return }
-            self.pause(); self.message = "Connection delayed. Pairing kept; enable again on Mac."
+            self.pause(); self.message = "Connection is slow. Turn the mouse on again when it's back."
         }
         link.onAxisCalibrationRequest = { [weak self] request in
             guard let self else { return }
             if request == 0 {
-                if self.mode == .axes { self.pause(send: false); self.message = "Axis calibration ended. Start pointing when ready." }
+                if self.mode == .axes { self.pause(send: false) }
             } else {
-                guard self.link.supportsOrientation else { self.message = "Open Apple-Watch-Cursor 0.6 on Mac"; return }
+                guard self.link.supportsOrientation else { self.message = "Update Apple-Watch-Cursor on your Mac"; return }
                 self.pause(send: false)
-                self.mode = .axes; self.message = "Follow the directions on your Mac. Keep this display awake."
+                self.mode = .axes; self.message = "Follow along here or on your Mac"
+                self.restartSwing(self.link.guide ?? .init(step: .down,target: UInt8(PointingSession.normalTarget)))
                 self.startSensors()
                 if self.mode == .axes { self.link.send(.axisCalibrationReady, x: Double(request)/255) }
             }
@@ -85,7 +110,9 @@ final class WatchPilotModel: ObservableObject {
             guard let self else { return }
             self.gestures.cancelPending(); self.pendingClickTarget = nil
             if enabled, self.isRunning, self.mode != .axes { self.recenter() }
+            self.standbySince = ProcessInfo.processInfo.systemUptime; self.updateRuntime()
         }
+        link.onGuide = { [weak self] in self?.follow($0) }
         link.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
         // An in-place upgrade can learn from the user's already recorded six cues.
         // No personal threshold or raw recording is embedded in the application binary.
@@ -95,7 +122,7 @@ final class WatchPilotModel: ObservableObject {
                 .appendingPathComponent("tap-guided-recording.json")
             if let data = try? Data(contentsOf: url), let recording = try? JSONDecoder().decode(SavedRecording.self, from: data),
                recording.reason == "complete", let calibration = GuidedTapTrainer.train(samples: recording.samples, cueTimes: recording.cueTimes) {
-                applyCalibration(calibration); message = "Calibration saved from your recording"
+                applyCalibration(calibration); message = "Learned from your earlier recording"
             }
         }
     }
@@ -104,26 +131,98 @@ final class WatchPilotModel: ObservableObject {
     var isRunning: Bool { mode == .pointing || mode == .recentering || mode == .axes }
     var canStart: Bool { profile != nil && link.isPaired && link.supportsOrientation }
 
-    func beginCalibration() { recordMissedTaps() }
-
-    func recordMissedTaps() {
+    func beginCalibration() {
         pause()
-        cueNumber = 0; recordingSaved = false; recordingSamples = []; recordingOrigin = nil; recordedCues = []
-        calibrationCount = 0; calibrationIssue = false
-        mode = .recording; message = "Hold still for three seconds. Then tap once at each cue."
-        startSensors()
+        recordingSamples = []; tapSession = GuidedTapSession(); calibrationCount = 0; calibrationIssue = false
+        gauge.taps = tapSession.progress; gauge.tapLevel = 0
+        mode = .recording; message = "Hold your hand still"
+        // The start buzz must fade before the sensors listen: vibration looks like a tap.
+        haptic(.start)
+        updateRuntime(); sendTaps(tapSession.progress)
         calibrationTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 16_000_000_000)
+            try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled, let self, self.isRecording else { return }
-            self.pause(reason: "recordingTimeout")
-            self.message = "Recording stopped. Keep Apple-Watch-Cursor active and try again."
+            self.startSensors()
         }
     }
 
+    func cancelTaps() { guard isRecording else { return }; pause(reason: "cancelled"); standBySoon() }
+
+    private func readWrist() {
+        let device = WKInterfaceDevice.current()
+        wrist = .init(isRight: device.wristLocation == .right,crownOnLeft: device.crownOrientation == .left)
+    }
+
+    /// Never vibrate while finger taps are being recorded or listened for.
+    private func haptic(_ type: WKHapticType) {
+        guard mode != .pointing, mode != .recentering, !(isRecording && motion.isAccelerometerActive) else { return }
+        WKInterfaceDevice.current().play(type)
+    }
+
+    /// After setup, go back to listening for the double tap once any buzz has faded.
+    private func standBySoon() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.link.gesturesArmed, self.mode == .paused, self.canStart else { return }
+            self.startPointing()
+        }
+    }
+
+    /// Pointing at a Mac turns the wrist away, so the display dims within seconds even in
+    /// standby, and a session can't be started after that. Keep one for ten idle minutes,
+    /// then save the battery until the Watch is raised again.
+    private var standbyIsOld: Bool { ProcessInfo.processInfo.systemUptime-standbySince > 600 }
+
+    private func updateRuntime() {
+        let step = link.guide?.step ?? .none
+        runtime.update(wanted: mode == .axes || isRecording || step == .between || step == .tryIt || (isRunning && (link.hostEnabled || !standbyIsOld)))
+    }
+
+    private func sendReport() {
+        guard link.isPaired, link.guide != nil else { lastReport = nil; return }
+        let report = WatchReport(wrist: wrist,tapsReady: profile != nil,staysAwake: runtime.isRunning,dimmed: dimmed)
+        guard report != lastReport else { return }
+        lastReport = report; link.send(.watchReport,x: report.payload.x,y: report.payload.y)
+    }
+
+    private func sendTaps(_ progress: TapProgress) {
+        guard link.guide != nil else { return }
+        link.send(.tapProgress,x: progress.payload.x,y: progress.payload.y)
+    }
+
+    private func restartSwing(_ guide: GuideState) {
+        swingDetector = SwingDetector(direction: guide.direction ?? .down,target: Double(max(5,guide.target)),wrist: wrist,strict: false)
+        gauge.swing = GuideDisplay(guide: guide)
+    }
+
+    /// The Mac decides what counts; this Watch only shows it and buzzes.
+    private func follow(_ guide: GuideState) {
+        let old = lastGuide; lastGuide = guide
+        sendReport()
+        if guide.step == .taps {
+            if guide.attempt != startedTapAttempt { startedTapAttempt = guide.attempt; beginCalibration() }
+        } else if old.step == .taps, isRecording { pause(reason: "macStopped"); standBySoon() }
+        if mode == .axes {
+            if guide.step != old.step || guide.attempt != old.attempt { restartSwing(guide) }
+            gauge.swing.guide = guide
+            if guide.phase == .go { swingDetector.acceptHold() }
+            switch guide.phase {
+            case .go where old.phase != .go: haptic(.start)
+            case .back where old.phase != .back: haptic(.success)
+            case .retry where old.phase != .retry || old.attempt != guide.attempt: haptic(.retry)
+            case .done where old.phase != .done: haptic(.success)
+            default: break
+            }
+        }
+        updateRuntime()
+    }
+
     func startPointing() {
-        guard canStart else { message = profile == nil ? "Calibrate finger taps first" : !link.supportsOrientation ? "Open Apple-Watch-Cursor 0.6 on Mac" : "Connect your Mac first"; return }
+        guard canStart else { message = profile == nil ? "Teach it your tap first" : !link.supportsOrientation ? "Update Apple-Watch-Cursor on your Mac" : "Connect your Mac first"; return }
         mode = .recentering; message = "Hold your hand comfortably still"
+        standbySince = ProcessInfo.processInfo.systemUptime
         startSensors(); recenterAfter = ProcessInfo.processInfo.systemUptime + 0.6
+        updateRuntime()
     }
 
     /// The screen button is for recentering, never for substituting a finger click.
@@ -144,20 +243,38 @@ final class WatchPilotModel: ObservableObject {
         if mode == .recording { saveRecording(reason: reason) }
         if send && isRunning { link.send(.pause) }
         mode = .paused; pendingMoves = []; latest = nil
-        message = profile == nil ? "Calibrate your finger taps" : "Ready when you are"
+        message = profile == nil ? "Teach it your tap first" : "Ready when you are"
+        updateRuntime()
     }
 
-    func activate() { link.recordLifecycle("scene.active"); link.activate() }
+    func activate() {
+        link.recordLifecycle("scene.active"); dimmed = false; inBackground = false; readWrist(); link.activate()
+        // Sensors need a moment to speed up again after a dimmed display. Don't judge the old rate.
+        startedAt = ProcessInfo.processInfo.systemUptime; sampleTimes = []; standbySince = startedAt
+        if resumeWhenActive {
+            resumeWhenActive = false
+            // Continue what the Mac is still waiting for. Mouse input itself stays off.
+            if link.axisRequest != 0 { link.onAxisCalibrationRequest?(link.axisRequest) }
+            else if link.gesturesArmed { standBySoon() }
+        }
+        updateRuntime(); sendReport()
+    }
     func inactive() {
         link.recordLifecycle("scene.inactive")
-        // Dimmed/frontmost is not a disconnect. Visual calibration must stop
-        // when its prompts are hidden, but normal pointing may remain frontmost.
-        if isRecording { pause(reason: "inactive") }
+        // Dimmed is not a disconnect. Setup keeps its progress and tolerates a gap.
+        dimmed = true; sendReport()
     }
-    func suspend() { pause(reason: "background"); link.suspend() }
+    func suspend() {
+        inBackground = true
+        guard !runtime.isRunning else { link.recordLifecycle("background.sensing"); return }
+        resumeWhenActive = mode == .axes || mode == .pointing || mode == .recentering
+        if isRecording { sendTaps(.init(outcome: .stopped,count: tapSession.progress.count)) }
+        // A setup pause is not a cancel: the Mac keeps finished swings and waits.
+        pause(send: mode != .axes,reason: "background"); link.suspend()
+    }
 
     private func saveRecording(reason: String) {
-        guard !recordingSamples.isEmpty else { return }
+        // Kept on this Watch only, for tuning. Self-paced recordings have no cue times.
         struct Recording: Encodable {
             let version: Int
             let device: String
@@ -167,25 +284,17 @@ final class WatchPilotModel: ObservableObject {
             let cueTimes: [Double]
             let samples: [MotionSample]
         }
-        let data = Recording(version: 1, device: device, wrist: wrist, reason: reason,
-                             measuredHz: sensorRate, cueTimes: recordedCues, samples: recordingSamples)
-        do {
-            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(data).write(to: directory.appendingPathComponent("tap-guided-recording.json"), options: .atomic)
-            recordingSaved = true
-        } catch { recordingSaved = false }
-        if reason == "complete" {
-            if let calibration = GuidedTapTrainer.train(samples: recordingSamples, cueTimes: recordedCues) {
-                applyCalibration(calibration)
-            } else { calibrationIssue = true }
-        }
+        guard !recordingSamples.isEmpty else { return }
+        let data = Recording(version: 2,device: device,wrist: wrist.name,reason: "selfPaced."+reason,
+                             measuredHz: sensorRate,cueTimes: [],samples: recordingSamples)
         recordingSamples = []
+        let url = FileManager.default.urls(for: .documentDirectory,in: .userDomainMask)[0].appendingPathComponent("tap-guided-recording.json")
+        if let encoded = try? JSONEncoder().encode(data) { try? encoded.write(to: url,options: .atomic) }
     }
 
     private func applyCalibration(_ calibration: TapCalibration) {
         guard calibration.isValid else { return }
-        profile = calibration.profile; calibrationThreshold = calibration.threshold; calibrationCount = 6
+        profile = calibration.profile; calibrationThreshold = calibration.threshold; calibrationCount = GuidedTapSession.needed
         if let data = try? JSONEncoder().encode(calibration) { UserDefaults.standard.set(data, forKey: calibrationKey) }
     }
 
@@ -244,10 +353,14 @@ final class WatchPilotModel: ObservableObject {
             let rate = Int((Double(sampleTimes.count-1)/elapsed).rounded())
             if sensorRate != rate { sensorRate = rate }
             lastTelemetry = sample.time
+            if standbyIsOld, runtime.isRunning, !link.hostEnabled, mode == .pointing { updateRuntime() }
         }
         if mode != .axes && sample.time-startedAt > 3 && sensorRate < 65 {
+            let wasRecording = isRecording
             pause(reason: "lowSampleRate"); calibrationIssue = true
-            message = "Motion rate too low for this tap detector. \(sensorRate) Hz received; need at least 65."
+            if dimmed { resumeWhenActive = !wasRecording }
+            message = "Not enough motion data (\(sensorRate) per second). Raise your wrist and try again."
+            if wasRecording { sendTaps(.init(outcome: .stopped)) }
             return
         }
         if mode == .axes {
@@ -255,34 +368,38 @@ final class WatchPilotModel: ObservableObject {
                 link.send(.axisPose, x: sample.yaw / .pi, y: -sample.pitch / .pi, orientation: sample.orientation)
                 lastSend = sample.time
             }
+            if swingDetector.stage == .complete, lastGuide.phase == .go || lastGuide.phase == .rest { restartSwing(lastGuide) }
+            if let q = sample.orientation { _ = swingDetector.process(time: sample.time,pose: q) }
+            if sample.time-lastGaugeUpdate >= 1.0/20 {
+                lastGaugeUpdate = sample.time; gauge.swing.update(from: swingDetector)
+            }
             return
         }
         if mode == .recording {
-            if recordingOrigin == nil { recordingOrigin = sample.time }
-            recordingSamples.append(sample)
-            let elapsed = sample.time-(recordingOrigin ?? sample.time)
-            if elapsed >= 12 {
-                pause(reason: "complete")
-                message = calibrationCount == 6 ? "Calibration saved. Try Practice on Mac." :
-                    recordingSaved ? "Recording saved. Taps need more tuning." : "Could not save recording. Try again."
-            } else if elapsed >= 3 {
-                let cue = min(6, 1 + Int((elapsed-3)/1.5))
-                if cue != cueNumber {
-                    cueNumber = cue; recordedCues.append(sample.time)
-                    message = "Tap index finger to thumb now"
+            recordingSamples.append(sample); if recordingSamples.count > 6000 { recordingSamples.removeFirst(1000) }
+            let news = tapSession.process(sample)
+            if sample.time-lastGaugeUpdate >= 1.0/20 { lastGaugeUpdate = sample.time; gauge.tapLevel = tapSession.level }
+            if let news {
+                gauge.taps = news; calibrationCount = news.count; sendTaps(news)
+                if let learned = tapSession.calibration {
+                    applyCalibration(learned); pause(reason: "complete"); sendReport()
+                    message = "Your tap is learned"; haptic(.success); standBySoon()
                 }
             }
             return
         }
         if mode == .recentering {
             guard sample.time > recenterAfter else { return }
-            if sample.rotation.magnitude < 0.15 {
+            // Ask for stillness, but finish well inside the Mac's three-second grace period:
+            // an arm that never quite settles must not switch the mouse straight off again.
+            let waited = sample.time-recenterAfter
+            if sample.rotation.magnitude < (waited < 0.8 ? 0.15 : waited < 1.4 ? 0.6 : .infinity) {
                 if stableSince == nil { stableSince = sample.time }
                 if sample.time-(stableSince ?? sample.time) > 0.35 {
                     mapper.recenter(yaw: sample.yaw, pitch: sample.pitch, time: sample.time)
                     lastStableOffset = .zero; lastStableOrientation = sample.orientation
                     detector.suppress(until: sample.time+0.6)
-                    link.send(.recenter, orientation: sample.orientation); mode = .pointing; message = "Double finger tap to toggle mouse mode"
+                    link.send(.recenter, orientation: sample.orientation); mode = .pointing; link.recordLifecycle("pointing.centered"); message = "Tap twice to turn the mouse on or off"
                     // No haptic here: its motor vibration could contaminate the tap detector.
                 }
             } else { stableSince = nil }

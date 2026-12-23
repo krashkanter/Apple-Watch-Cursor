@@ -11,19 +11,19 @@ struct MacContentView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("APPLE-WATCH-CURSOR").font(.system(size: 12, weight: .semibold, design: .monospaced)).tracking(3).foregroundStyle(mint)
                     Text("Your hand. Your cursor.").font(.system(size: 32, weight: .semibold, design: .rounded))
-                    Text("Move your right wrist. Tap index finger to thumb to click.").foregroundStyle(.secondary)
+                    Text("Move your \(model.watch == nil ? "wrist" : model.wristName). Tap index finger to thumb to click.").foregroundStyle(.secondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 10) {
                 Label(model.modeTitle, systemImage: model.enabled ? "circle.fill" : "pause.circle")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .padding(10).background(mint.opacity(0.12), in: Capsule()).foregroundStyle(mint)
-                    Button(model.hasAxisCalibration ? "Recalibrate pointing…" : "Calibrate pointing…") { model.beginAxisCalibration() }
-                        .disabled(!model.paired)
+                    Button(model.hasAxisCalibration ? "Open setup…" : "Set up…") { model.openSetup() }
+                        .buttonStyle(MintButtonStyle())
                     if !model.permission && !model.practiceOnly {
                         Button("Allow Accessibility…") { model.requestPermission() }
                     }
-                    if model.hasAxisCalibration { Label("Pointing calibrated", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(mint) }
+                    if model.hasAxisCalibration { Label("Pointing is set up", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(mint) }
                 }
             }
             ScrollView {
@@ -35,16 +35,16 @@ struct MacContentView: View {
                         Spacer()
                         Image(systemName: model.paired ? "checkmark.circle.fill" : "applewatch").font(.title).foregroundStyle(mint)
                     }
-                    Text(model.paired ? "Watch connected" : model.approvalPending ? "Approve the connection from your Watch." : "Open Apple-Watch-Cursor on your Watch. It finds this Mac automatically.")
+                    Text(model.paired ? "Watch connected\(model.watch.map { " · " + $0.wrist.name.lowercased() } ?? "")" : model.approvalPending ? "Approve the connection from your Watch." : "Open Apple-Watch-Cursor on your Watch. It finds this Mac automatically.")
                         .foregroundStyle(.secondary).font(.callout)
                     if model.approvalPending {
                         Button("Trust this Watch") { model.trustPendingWatch() }
-                            .buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black)
+                            .buttonStyle(MintButtonStyle())
                     }
                     HStack {
                         Button(model.advertising ? "Stop Bluetooth" : "Start Bluetooth") {
                             if model.advertising { model.stop() } else { model.start() }
-                        }.buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black)
+                        }.buttonStyle(MintButtonStyle())
                         if model.hasTrustedWatch { Button("Forget Watch") { model.forgetWatch() }.buttonStyle(.borderless).font(.caption) }
                     }
                     Text(model.bluetooth).font(.caption).foregroundStyle(.secondary)
@@ -60,13 +60,13 @@ struct MacContentView: View {
                     Toggle("Mouse control", isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
                         .tint(mint).disabled(!model.paired || !model.hasAxisCalibration)
                     HStack {
-                        Toggle("Flip X", isOn: $model.flipHorizontal)
-                        Toggle("Flip Y", isOn: $model.flipVertical)
+                        Toggle("Reverse left/right", isOn: $model.flipHorizontal)
+                        Toggle("Reverse up/down", isOn: $model.flipVertical)
                     }.font(.caption).toggleStyle(.checkbox)
                     HStack(spacing: 8) {
-                        Text("Y sensitivity").font(.caption)
+                        Text("Up/down speed").font(.caption)
                         Slider(value: $model.verticalGain, in: 0.5...4, step: 0.1)
-                            .accessibilityLabel("Vertical sensitivity")
+                            .accessibilityLabel("Up and down speed")
                         Text(String(format: "%.1f×", model.verticalGain)).font(.system(.caption, design: .monospaced))
                     }
                     Button("Pause") { model.disable() }.controlSize(.large).frame(maxWidth: .infinity)
@@ -81,7 +81,12 @@ struct MacContentView: View {
                         .frame(minHeight: 290).clipShape(RoundedRectangle(cornerRadius: 18))
                     Label(model.event, systemImage: "waveform.path").font(.callout).foregroundStyle(mint)
                         .frame(height: 36, alignment: .leading)
-                    Text(model.motionStatus).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        SignalChip(gauge: model.gauge,connected: model.paired)
+                        Text(model.motionStatus).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if model.paired && model.hasAxisCalibration { Button("Center the dot") { model.recenterHere() }.controlSize(.small) }
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Double finger-to-thumb tap: mouse on/off. Single tap: click.", systemImage: "hand.pinch")
                         Label("Tap Recenter on the Watch, then hold your hand comfortably still.", systemImage: "scope")
@@ -91,13 +96,11 @@ struct MacContentView: View {
             }
             }
             Spacer(minLength: 0)
-            Text("PROTOTYPE  /  Personal tap calibration · Local Bluetooth · No cloud")
+            Text("PROTOTYPE  /  Learns your own tap · Local Bluetooth · No cloud")
                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
         }.padding(30).frame(minWidth: 900, minHeight: 720)
             .background(Color(red: 0.045, green: 0.065, blue: 0.075))
-            .sheet(isPresented: $model.showAxisCalibration, onDismiss: model.cancelAxisCalibration) {
-                AxisCalibrationView(model: model)
-            }
+            .sheet(isPresented: $model.showSetup, onDismiss: model.closeSetup) { SetupView(model: model) }
     }
     private func sectionTitle(_ number: String, _ title: String) -> some View {
         HStack(spacing: 9) {
@@ -135,7 +138,7 @@ private struct PointerPreview: View {
                     .shadow(color: flashing ? .red.opacity(0.5) : .clear, radius: 12)
                     .position(x: 24 + (offset.x+1)/2 * (geometry.size.width-48),
                               y: 24 + (offset.y+1)/2 * (geometry.size.height-48))
-                VStack { Spacer(); Text("RECENTER = NEUTRAL WRIST + SCREEN CENTER")
+                VStack { Spacer(); Text("CENTER = WHERE YOUR ARM RESTS")
                     .font(.system(size: 9, design: .monospaced)).foregroundStyle(.tertiary).padding(12) }
                 if flashing {
                     VStack { HStack { Spacer(); Label("Tap received", systemImage: "hand.pinch.fill")

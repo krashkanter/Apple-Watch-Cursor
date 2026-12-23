@@ -2,9 +2,7 @@
 
 ## The pointer freezes when the Watch dims
 
-This is an unresolved runtime limitation. Wake the Watch display and move again. Keep the app frontmost during use and calibration. If available on your watchOS version, a longer Wake Duration and per-app **Return to Clock → After 1 hour** can reduce interruptions, but cannot guarantee sensor execution while dimmed/backgrounded. See [Apple's display settings guide](https://support.apple.com/guide/watch/apd748b87e2a/watchos).
-
-The app does not start an unrelated workout, audio or mindfulness session to obtain background runtime. Continuous wrist-down control is not a supported claim for this preview.
+During setup, while the mouse is on, and for up to ten minutes of standby, the Watch app requests a physical-therapy extended runtime session so sensors and Bluetooth can continue with a dimmed display. It ends on pause, disconnect or finish, and watchOS stops it after one hour. watchOS only allows it to start while the app is active, and may refuse or end it. If the Mac shows **Watch asleep**, raise your wrist or tap the Watch screen; setup continues by itself. After ten idle minutes in standby it ends to save battery; raise your wrist to continue.
 
 ## The Watch will not connect
 
@@ -14,11 +12,9 @@ Automatic reconnect resumes when the preferred Mac returns. **Disconnect** on Wa
 
 For installation failures, check the physical Watch destination, Xcode device support, development team, identifiers, Developer Mode and device pairing. Keep the Watch awake/unlocked and the paired iPhone nearby and USB-connected when required by the development connection. Wi-Fi can help Xcode device discovery; the app's runtime transport is Bluetooth LE.
 
-## Horizontal calibration is rejected
+## A pointing swing is not accepted
 
-Use the same version on both devices. Watch the animation, move to its starting end during the countdown, and hold still until the green **GO — MOVE NOW** banner. Make one comfortable sweep and hold at the finish. Horizontal movement can follow an arc around a relatively fixed elbow. Avoid making an out-and-back gesture in a single capture.
-
-The reverse sweep starts at the endpoint from the previous pass. Horizontal and vertical rotation must still be distinguishable; tiny or nearly parallel movements cannot define a stable mapping. Keep the display awake so missing sensor callbacks do not interrupt the sweep. A rejected attempt does not erase the previous saved mapping.
+Read the orange line: it says what was measured. Swing the whole forearm from your elbow, past the number shown, then come back. If you are told the hold is shaky, rest your elbow on the desk; the limit also relaxes after three and six seconds. If the two swings are "too close", make the right swing flatter. A rejected swing never erases a finished one or the saved mapping.
 
 ## The Watch detects taps but Mac does not click
 
@@ -26,17 +22,17 @@ First enable **Practice in preview** and check whether the dot flashes red and t
 
 If taps arrive, turn Practice off, grant Accessibility and double finger tap to enter mouse mode. Wait for centering and fresh wrist data. A single click has about a half-second delay because a second tap may change the gesture into a mode toggle. Double taps intentionally produce no clicks.
 
-If taps do not arrive, check connection state and Watch display wakefulness. If taps are not detected on Watch either, refit the strap and redo the six-cue calibration. Raw acceleration sampling must remain fast enough; the app reports sensor-rate problems.
+If taps do not arrive, check connection state and Watch display wakefulness. If taps are not detected on Watch either, refit the strap and redo the tap setup. Raw acceleration sampling must remain fast enough; the app reports sensor-rate problems.
 
 ## Directions or sensitivity feel wrong
 
-Recalibrate all four pointing sweeps from your own perspective. Full 3D calibration learns signs and range, then clears manual flips and sets Y sensitivity to neutral. Use **Flip X**, **Flip Y**, or the **Y sensitivity** slider for subsequent adjustment. **Recenter** resets neutral, not the axis mapping; hold still while it finds center.
+Redo pointing from **Open setup…**. It learns signs and range, then clears manual flips and resets the speed. Use **Reverse left/right**, **Reverse up/down**, or the **Up/down speed** slider for subsequent adjustment. **Recenter** resets neutral, not the axis mapping; hold still while it finds center.
 
 Only the primary display is controlled. Moving the hardware mouse to another display does not change that target.
 
 ## Pause, reset and remove
 
-Use Pause on Mac, Watch or the Mac menu bar. Escape pauses while the Mac app is focused. Watch Pause stops sensors; **Arm mouse gestures** resumes them. Mouse control starts off after a restart/reconnect.
+Use Pause on Mac, Watch or the Mac menu bar. Escape pauses while the Mac app is focused. Watch Pause stops sensors; **Get ready** resumes them. Mouse control starts off after a restart/reconnect.
 
 To reset connection trust, use **Forget Watch** on Mac, then reconnect and approve. To replace calibrations, rerun them; failed attempts retain the previous working profile.
 

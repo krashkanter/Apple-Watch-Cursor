@@ -49,6 +49,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         WKApplication: true
+        WKBackgroundModes: [physical-therapy]
         WKWatchOnly: true
         NSMotionUsageDescription: Read wrist movement and learn the vibration of your finger-to-thumb tap for cursor control.
         NSBluetoothAlwaysUsageDescription: Connect directly to Apple-Watch-Cursor on your Mac.

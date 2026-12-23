@@ -131,6 +131,14 @@ public struct OrientationSweepDetector: Sendable {
 public struct OrientationCalibrationProfile: Codable, Equatable, Sendable {
     public let horizontal: Vector3
     public let vertical: Vector3
+    /// Absent in profiles saved by 0.6, which keep their original world-frame mapping.
+    public let leveled: Bool?
+    public init(horizontal: Vector3,vertical: Vector3,leveled: Bool? = nil) {
+        self.horizontal=horizontal; self.vertical=vertical; self.leveled=leveled
+    }
+    public func offset(from neutral: Quaternion,to current: Quaternion) -> PointerOffset? {
+        (leveled == true ? neutral.leveledRotation(to: current) : neutral.rotation(to: current)).map(map)
+    }
     public var isValid: Bool {
         horizontal.isFinite && vertical.isFinite && horizontal.magnitude < 50 && vertical.magnitude < 50 &&
         horizontal.cross(vertical).magnitude > 0.0001

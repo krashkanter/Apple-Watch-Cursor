@@ -1,141 +1,176 @@
 import SwiftUI
 import AppleWatchCursorCore
 
+private let mint = Color(red: 0.54, green: 0.94, blue: 0.78)
+
+/// Pointing setup: a live gauge, two swings, and the measured results.
 struct AxisCalibrationView: View {
     @ObservedObject var model: MacPilotModel
-    private var cue: (title: String, detail: String, icon: String, color: Color) {
-        if model.axisStep == .review { return ("READY TO GO", "Calibration saved", "checkmark.circle.fill", .mint) }
-        if model.axisStep == .failed { return ("TRY AGAIN", "Your previous calibration is kept", "arrow.clockwise.circle", .orange) }
-        if model.axisStep == .waiting { return ("WAIT", "Connecting to your Watch", "clock.fill", .orange) }
-        if model.axisPhase == .detected { return ("DETECTED", "Movement confirmed", "checkmark.circle.fill", .mint) }
-        if model.axisPhase == .demonstrating { return ("WATCH", "Watch the animation first", "play.circle.fill", .cyan) }
-        if !model.axisHasFreshData { return ("WAIT", "Wake the Watch display", "moon.zzz.fill", .orange) }
-        if model.axisCanGo { return ("GO — MOVE NOW", model.axisStep.direction?.title ?? "Follow the arrow", "arrow.right.circle.fill", .mint) }
-        if model.axisIsMoving { return ("MOVING", "Hold still when you reach the end", "waveform.path", .cyan) }
-        let start = model.axisStep.direction?.startName ?? "starting point"
-        let preparation = model.axisPreparationSeconds > 0 ? "Move to the " + start + " · " + String(model.axisPreparationSeconds) : "Hold at the " + start
-        return ("GET READY", preparation, "hand.raised.fill", .orange)
+    @ObservedObject var gauge: LiveGauge
+    private var live: Bool { gauge.signal == .live || gauge.signal == .patchy }
+    private var headline: String {
+        switch model.pointingState {
+        case .idle: return "Two easy arm swings"
+        case .waiting: return "Waiting for your Watch"
+        case .stopped: return "Setup stopped"
+        case .done: return "Pointing is set up"
+        case .measuring:
+            if !live { return "Your Watch is asleep" }
+            switch gauge.snapshot.stage {
+            case .resting: return gauge.snapshot.hold > 0 ? "Hold…" : "Rest and hold still"
+            case .ready, .moving: return model.pointingStep?.instruction ?? "Swing"
+            case .returning, .complete: return "Got it! Come back"
+            }
+        }
     }
+    private var detail: String {
+        switch model.pointingState {
+        case .idle: return "Rest your forearm where it's comfortable. You'll swing it down and come back, then swing right and come back. Your cursor won't move."
+        case .waiting: return model.paired ? "Raise your wrist and open Apple-Watch-Cursor. This continues by itself." : "Reconnecting. Keep your Watch near the Mac. This continues by itself."
+        case .stopped: return model.pointingProblem
+        case .done: return "Next, try it with a practice dot. Not happy with a swing? Redo just that one."
+        case .measuring: return live ? gauge.snapshot.guidance : "Raise your wrist or tap the Watch screen. Finished swings are kept, and this continues by itself."
+        }
+    }
+    private var good: Bool { model.pointingState == .done || (model.pointingState == .measuring && live && [.returning,.complete].contains(gauge.snapshot.stage)) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Label("POINTING CALIBRATION", systemImage: "scope")
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.mint)
-                Spacer()
-                if let direction = model.axisStep.direction {
-                    Text("Step \(direction.rawValue+1) of 4").monospacedDigit()
-                } else { Text("\(model.axisDetectedDirections.count) complete").monospacedDigit() }
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Label(cue.title, systemImage: cue.icon)
-                    .font(.system(size: 26, weight: .bold, design: .rounded)).foregroundStyle(cue.color)
-                Text(cue.detail).font(.callout).foregroundStyle(.primary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                .background(cue.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(cue.color.opacity(0.5), lineWidth: 1))
-                .accessibilityElement(children: .combine)
-            if let reason = model.axisRetryReason {
-                Label("Last attempt: " + reason,systemImage: "info.circle.fill")
-                    .font(.callout).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false,vertical: true)
-            }
-            ScrollView {
-                VStack(spacing: 18) {
-                    if let direction = model.axisStep.direction {
-                        Text(direction.title).font(.system(size: 32, weight: .semibold, design: .rounded))
-                        SweepAnimation(direction: direction, phase: model.axisPhase, demoID: model.axisDemoID)
-                            .frame(height: 180)
-                    } else if model.axisStep == .review {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 76)).foregroundStyle(.mint)
-                        Text("Calibration complete").font(.system(size: 34, weight: .semibold, design: .rounded))
-                    } else if model.axisStep == .failed {
-                        Image(systemName: "arrow.clockwise.circle").font(.system(size: 56)).foregroundStyle(.secondary)
-                        Text("Let's try again").font(.title)
-                    } else {
-                        ProgressView().padding(.vertical, 36)
-                        Text("Connecting to Watch").font(.title)
-                    }
-                    Text(model.axisMessage).font(.title3).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true).frame(minHeight: 52)
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(SweepDirection.allCases, id: \.self) { direction in
-                            VStack(spacing: 8) {
-                                Image(systemName: model.axisDetectedDirections.contains(direction) ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2).foregroundStyle(model.axisDetectedDirections.contains(direction) ? .mint : .secondary)
-                                Text(direction.title).font(.caption).fixedSize()
-                            }.frame(maxWidth: .infinity)
-                        }
-                    }.padding(.vertical, 10)
-                    Text("Use comfortable forearm sweeps from your elbow, from your perspective. A natural arc is fine. Hold briefly at each start and end. Keep the Watch awake. Cursor control stays paused.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }.frame(maxWidth: .infinity)
-            }
-            HStack {
-                Button(model.axisStep == .review ? "Done" : "Cancel") { model.showAxisCalibration = false }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                if model.axisStep == .failed {
-                    Button("Try again") { model.beginAxisCalibration() }
-                        .buttonStyle(.borderedProminent).disabled(!model.paired)
+        HStack(alignment: .center,spacing: 30) {
+            SwingDial(snapshot: gauge.snapshot,direction: model.pointingStep ?? .right,
+                      active: model.pointingState == .measuring && live,done: model.pointingState == .done)
+                .frame(width: 290,height: 290)
+            VStack(alignment: .leading,spacing: 16) {
+                VStack(alignment: .leading,spacing: 6) {
+                    Label(headline,systemImage: good ? "checkmark.circle.fill" : icon)
+                        .font(.system(size: 25,weight: .bold,design: .rounded)).foregroundStyle(good ? mint : .white)
+                        .fixedSize(horizontal: false,vertical: true)
+                    Text(detail).font(.title3).foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false,vertical: true).frame(minHeight: 66,alignment: .top)
+                }.accessibilityElement(children: .combine)
+                if model.pointingState == .measuring, let note = model.pointingNote {
+                    Label(note,systemImage: "arrow.counterclockwise.circle.fill").font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false,vertical: true)
                 }
+                Divider()
+                ForEach(SwingDirection.allCases,id: \.self) { result($0) }
+                if model.pointingState != .idle && model.pointingState != .done {
+                    HStack {
+                        Button("Redo this swing") { model.redoPointing() }
+                        Button("Start over") { model.startPointingOver() }
+                    }.controlSize(.small).disabled(!model.paired)
+                }
+            }.frame(maxWidth: .infinity,alignment: .leading)
+        }
+    }
+    private var icon: String {
+        if model.pointingState == .waiting || (model.pointingState == .measuring && !live) { return "applewatch" }
+        if model.pointingState == .stopped { return "pause.circle" }
+        switch gauge.snapshot.stage {
+        case .ready, .moving: return model.pointingState == .measuring ? (model.pointingStep == .down ? "arrow.down.circle.fill" : "arrow.right.circle.fill") : "hand.raised.fill"
+        default: return "hand.raised.fill"
+        }
+    }
+    private func result(_ direction: SwingDirection) -> some View {
+        HStack(spacing: 10) {
+            if let swing = model.swings[direction] {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(mint)
+                Text("\(direction.title): \(Int(swing.degrees.rounded()))°").monospacedDigit()
+                Spacer()
+                Button("Redo") { model.redoPointing(direction) }.controlSize(.small).disabled(!model.paired)
+                    .accessibilityLabel("Redo the \(direction.title.lowercased()) swing")
+            } else {
+                Image(systemName: model.pointingStep == direction && model.pointingState == .measuring ? "circle.dotted" : "circle").foregroundStyle(.secondary)
+                Text(direction.title).foregroundStyle(.secondary)
+                Spacer()
             }
-        }.padding(28).frame(width: 640, height: 680).preferredColorScheme(.dark)
+        }.font(.headline).frame(height: 24)
     }
 }
 
-private struct SweepAnimation: View {
-    let direction: SweepDirection
-    let phase: MacPilotModel.AxisPhase
-    let demoID: Int
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var atEnd = false
-    private var start: CGPoint {
-        switch direction {
-        case .topDown: return .init(x: 0.5,y: 0.18)
-        case .bottomUp: return .init(x: 0.5,y: 0.82)
-        case .leftRight: return .init(x: 0.18,y: 0.5)
-        case .rightLeft: return .init(x: 0.82,y: 0.5)
-        }
-    }
-    private var end: CGPoint { .init(x: 1-start.x,y: 1-start.y) }
-    private var arrow: String {
-        switch direction {
-        case .topDown: return "arrow.down"
-        case .bottomUp: return "arrow.up"
-        case .leftRight: return "arrow.right"
-        case .rightLeft: return "arrow.left"
-        }
+/// Follows the measured arm rotation. The dot's distance from the middle is the same
+/// angle that calibration stores; nothing here is a canned animation.
+struct SwingDial: View {
+    let snapshot: LiveGauge.Snapshot
+    let direction: SwingDirection
+    let active: Bool
+    let done: Bool
+    private var enough: Bool { snapshot.angles.total >= snapshot.target && !snapshot.opposite }
+    private var resting: Bool { snapshot.stage == .resting }
+    private var color: Color { done || (active && (enough || snapshot.stage == .returning)) ? mint : .white }
+    private var facing: Double { direction == .down ? 90 : 0 }
+    private var caption: String {
+        if done { return "Saved" }
+        guard active else { return "Swing past \(Int(snapshot.target))°" }
+        if resting { return snapshot.steady ? "steady, holding" : "moving, hold still" }
+        if snapshot.stage == .returning { return "✓ enough, come back" }
+        if snapshot.opposite { return "other way" }
+        return "of \(Int(snapshot.target))°"
     }
     var body: some View {
         GeometryReader { geometry in
-            let a = CGPoint(x: start.x*geometry.size.width,y: start.y*geometry.size.height)
-            let b = CGPoint(x: end.x*geometry.size.width,y: end.y*geometry.size.height)
+            let size = min(geometry.size.width,geometry.size.height), middle = CGPoint(x: size/2,y: size/2)
+            let edge = size/2-6, scale = edge/(snapshot.target*1.7), inner = snapshot.target*scale
+            let raw = snapshot.angles.gauge, length = max(0.001,hypot(raw.x,raw.y)), shown = min(edge-12,length*scale)
+            let marker = CGPoint(x: middle.x+raw.x/length*shown,y: middle.y+raw.y/length*shown)
             ZStack {
-                RoundedRectangle(cornerRadius: 20).fill(.white.opacity(0.04))
-                if phase == .detected {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 76)).foregroundStyle(.mint)
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    Path { $0.move(to: a); $0.addLine(to: b) }
-                        .stroke(.mint.opacity(0.22),style: StrokeStyle(lineWidth: 3,dash: [5,7]))
-                    Circle().stroke(.mint.opacity(0.5),lineWidth: 2).frame(width: 24,height: 24).position(a)
-                    Circle().stroke(.mint.opacity(0.5),lineWidth: 2).frame(width: 24,height: 24).position(b)
-                    Image(systemName: arrow).font(.system(size: 30,weight: .medium)).foregroundStyle(.mint.opacity(0.7))
-                    if phase == .demonstrating && !reduceMotion {
-                        Circle().fill(.mint).frame(width: 22,height: 22)
-                            .shadow(color: .mint.opacity(0.5),radius: 10).position(atEnd ? b : a)
-                    }
+                Circle().fill(.white.opacity(0.04))
+                Circle().stroke(.white.opacity(0.15),lineWidth: 1).padding(6)
+                Circle().stroke(.white.opacity(0.18),style: .init(lineWidth: 1,dash: [3,5])).frame(width: inner*2,height: inner*2)
+                // Target zone, on the side to swing toward.
+                if !done { Path { p in
+                    p.addArc(center: middle,radius: edge,startAngle: .degrees(facing-38),endAngle: .degrees(facing+38),clockwise: false)
+                    p.addArc(center: middle,radius: inner,startAngle: .degrees(facing+38),endAngle: .degrees(facing-38),clockwise: true)
+                    p.closeSubpath()
+                }.fill(mint.opacity(active && !resting ? 0.35 : 0.16)) }
+                if !done { Image(systemName: direction == .down ? "arrow.down" : "arrow.right").font(.system(size: 24,weight: .bold))
+                    .foregroundStyle(mint)
+                    .position(x: middle.x+(direction == .right ? (edge+inner)/2 : 0),y: middle.y+(direction == .down ? (edge+inner)/2 : 0)) }
+                if active {
+                    Circle().stroke(.white.opacity(0.2),lineWidth: 5).frame(width: 54,height: 54)
+                    Circle().trim(from: 0,to: resting ? snapshot.hold : 1)
+                        .stroke(mint,style: .init(lineWidth: 5,lineCap: .round)).rotationEffect(.degrees(-90)).frame(width: 54,height: 54)
+                    Path { $0.move(to: middle); $0.addLine(to: marker) }.stroke(color.opacity(0.5),lineWidth: 3)
+                    Circle().fill(color).frame(width: 24,height: 24)
+                        .overlay { if enough { Image(systemName: "checkmark").font(.system(size: 12,weight: .black)).foregroundStyle(.black) } }
+                        .position(marker)
                 }
-            }.animation(.spring(response: 0.3),value: phase == .detected)
-        }
-        .task(id: demoID) {
-            atEnd = false
-            guard !reduceMotion else { return }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 1.25)) { atEnd = true }
+                VStack(spacing: 0) {
+                    if done { Image(systemName: "checkmark.circle.fill").font(.system(size: 54)).foregroundStyle(mint) }
+                    else if active {
+                        Text("\(Int(snapshot.angles.total.rounded()))°").font(.system(size: 46,weight: .bold,design: .rounded)).monospacedDigit()
+                    }
+                    Text(caption).font(.callout.weight(.medium)).foregroundStyle(active || done ? color.opacity(0.9) : .secondary)
+                    if active && resting { Text(String(format: "%.1f° wobble",snapshot.wobble)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                }
+                .padding(.horizontal,8).background(Color(red: 0.07,green: 0.09,blue: 0.1).opacity(0.6),in: RoundedRectangle(cornerRadius: 10))
+                // Above the middle, clear of both the down and the right path.
+                .position(x: middle.x,y: done ? middle.y : middle.y-edge*0.58)
+            }.frame(width: size,height: size)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(direction.title + (phase == .detected ? " detected" : phase == .demonstrating ? " demonstration" : " your turn"))
+        .accessibilityLabel("Arm movement")
+        .accessibilityValue(done ? "Saved" : active ? "\(Int(snapshot.angles.total.rounded())) of \(Int(snapshot.target)) degrees, \(caption)" : "Not measuring")
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// Always says whether the Watch is being heard, in words first.
+struct SignalChip: View {
+    @ObservedObject var gauge: LiveGauge
+    var connected = true
+    private var look: (String,String,Color) {
+        if !connected { return ("Watch not connected","applewatch.slash",.orange) }
+        switch gauge.signal {
+        case .live: return ("Watch live","dot.radiowaves.left.and.right",mint)
+        case .patchy: return ("Signal patchy","exclamationmark.triangle.fill",.yellow)
+        case .asleep: return ("Watch asleep","moon.zzz.fill",.orange)
+        }
+    }
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: look.1); Text(look.0)
+            if connected, gauge.rate > 0 { Text("\(gauge.rate) fps").font(.caption2).monospacedDigit().opacity(0.75) }
+        }.font(.caption.weight(.semibold)).foregroundStyle(look.2)
+            .padding(.horizontal,10).padding(.vertical,5).background(look.2.opacity(0.13),in: Capsule())
+            .accessibilityElement(children: .ignore).accessibilityLabel(look.0)
     }
 }

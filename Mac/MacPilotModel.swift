@@ -3,6 +3,25 @@ import Combine
 import CoreBluetooth
 import AppleWatchCursorCore
 
+/// Live measurement shown during setup. Kept apart from the main model and refreshed at
+/// about 25 Hz, so drawing never holds up sensor handling or redraws the whole window.
+@MainActor
+final class LiveGauge: ObservableObject {
+    struct Snapshot: Equatable {
+        var stage: SwingDetector.Stage = .resting
+        var angles = ArmAngles.zero
+        var target = PointingSession.normalTarget
+        var hold = 0.0
+        var wobble = 0.0
+        var steady = false
+        var opposite = false
+        var guidance = ""
+    }
+    @Published fileprivate(set) var snapshot = Snapshot()
+    @Published fileprivate(set) var signal: SignalMeter.State = .asleep
+    @Published fileprivate(set) var rate = 0
+}
+
 @MainActor
 // Core Bluetooth is explicitly configured to deliver every callback on the main queue.
 final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeripheralManagerDelegate {
@@ -24,45 +43,54 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     @Published var flipHorizontal = true { didSet { UserDefaults.standard.set(flipHorizontal, forKey: "flipHorizontal") } }
     @Published var flipVertical = false { didSet { UserDefaults.standard.set(flipVertical, forKey: "flipVertical") } }
     @Published var verticalGain = 2.0 { didSet { UserDefaults.standard.set(verticalGain, forKey: "verticalGain") } }
-    enum AxisStep: Int {
-        case waiting = -1, topDown, bottomUp, leftRight, rightLeft, review, failed
-        var direction: SweepDirection? { SweepDirection(rawValue: rawValue) }
+    enum SetupPage: Int, CaseIterable {
+        case connect, taps, pointing, tryIt, live
+        var title: String { ["Connect","Taps","Pointing","Try it","Go live"][rawValue] }
     }
-    enum AxisPhase { case demonstrating, positioning, listening, detected }
-    @Published var showAxisCalibration = false
-    @Published private(set) var axisStep: AxisStep = .waiting
-    @Published private(set) var axisPhase: AxisPhase = .demonstrating
-    @Published private(set) var axisMessage = ""
-    @Published private(set) var axisRetryReason: String?
-    @Published private(set) var axisDetectedDirections = Set<SweepDirection>()
-    @Published private(set) var axisDemoID = 0
-    @Published private(set) var axisPreparationSeconds = 0
-    @Published private(set) var axisHasFreshData = false
-    var axisCanGo: Bool { axisPhase == .listening && axisHasFreshData && axisDetector.stage == .ready }
-    var axisIsMoving: Bool { axisPhase == .listening && axisHasFreshData && axisDetector.stage == .moving }
+    enum PointingState: Equatable { case idle, waiting, measuring, done, stopped }
+    @Published var showSetup = false
+    @Published private(set) var setupPage: SetupPage = .connect
+    @Published private(set) var pointingState: PointingState = .idle
+    @Published private(set) var pointingProblem = ""
+    @Published private(set) var pointingStep: SwingDirection? = .down
+    @Published private(set) var pointingNote: String?
+    @Published private(set) var swings: [SwingDirection: Swing] = [:]
+    @Published private(set) var watch: WatchReport?
+    @Published private(set) var tapProgress: TapProgress?
+    @Published private(set) var tapsRunning = false
+    @Published private(set) var practice = TargetPractice()
+    @Published private(set) var practiceTaps = 0
+    @Published private(set) var practiceDoubleTap = false
+    let gauge = LiveGauge()
+    /// Older Watch apps cannot report this, so nil means unknown.
+    var tapsReady: Bool? { watch?.tapsReady }
+    var wristName: String { (watch?.wrist ?? .init()).name.lowercased() }
+    private var session = PointingSession()
+    private var signal = SignalMeter()
+    private var tapAttempt: UInt8 = 0
+    private var guideVersion: UInt8 = 0
+    private var lastGaugeUpdate = 0.0
+    private var lastOffsetUpdate = 0.0
+    private var latestOrientation: Quaternion?
     @Published private(set) var hasAxisCalibration = false
     private var axisFrames = 0
     private var previousAxisFrames = 0
-    private var lastAxisFrame = 0.0
     private var axisProfile: AxisCalibrationProfile?
     private var orientationProfile: OrientationCalibrationProfile?
     private var orientationNeutral: Quaternion?
     private var filteredOrientationOffset = PointerOffset.zero
     private var lastOrientationPacket = 0.0
     private let orientationProfileKey = "Apple-Watch-Cursor.orientationCalibration.v1"
-    private var axisDetector = OrientationSweepDetector()
-    private var axisMeasurements: [SweepDirection: OrientationSweep] = [:]
     private var axisTransition: Task<Void, Never>?
     private var axisRequest: UInt8 = 0
     private var nextAxisRequest: UInt8 = 0
-    private var axisRequestedAt = 0.0
     private var axisActive: Bool { axisRequest != 0 }
     private let axisProfileKey = "Apple-Watch-Cursor.axisCalibration.v1"
     var gestureStandby: Bool { paired && hasAxisCalibration && !axisActive }
     var modeTitle: String {
         if enabled { return practiceOnly ? "PRACTICE" : "MOUSE ON" }
         if !paired { return "CONNECT WATCH" }
-        if !hasAxisCalibration { return "CALIBRATE POINTING" }
+        if !hasAxisCalibration { return "SET UP POINTING" }
         if !practiceOnly && !permission { return "ALLOW ACCESSIBILITY" }
         return "STANDBY · DOUBLE TAP TO START"
     }
@@ -118,6 +146,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor in self?.stop() } }
+        if !hasAxisCalibration { showSetup = true }
         start()
     }
 
@@ -128,7 +157,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     }
 
     func stop() {
-        failAxisCalibration("Bluetooth stopped. Reconnect and try again.")
+        stopPointing("Bluetooth was stopped.")
         wantAdvertising = false; manager?.stopAdvertising(); manager?.removeAllServices()
         advertising = false; command = nil; statusCharacteristic = nil; subscribers.removeAll()
         gate.reset(); paired = false; enabled = false; lastStatuses = [:]; pendingStatuses = []
@@ -137,7 +166,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     }
 
     func forgetWatch() {
-        failAxisCalibration("Watch forgotten. Connect a Watch to calibrate.")
+        stopPointing("That Watch was forgotten.")
         gate.reset(); enabled = false; paired = false
         trustedWatch = nil; hasTrustedWatch = false; pendingRequest = nil; approvalPending = false
         UserDefaults.standard.removeObject(forKey: "trustedWatch")
@@ -149,7 +178,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         guard let request = pendingRequest else { return }
         trustedWatch = request.central.identifier; hasTrustedWatch = true
         UserDefaults.standard.set(request.central.identifier.uuidString, forKey: "trustedWatch")
-        gate.reset()
+        gate.reset(); guideVersion = request.frame.guideVersion; watch = nil
         paired = gate.authorize(request.frame, from: request.central.identifier,
                                 trustedCentral: request.central.identifier, now: now)
         manager?.setDesiredConnectionLatency(.low, for: request.central)
@@ -160,6 +189,8 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
 
     func setEnabled(_ value: Bool) {
         guard value else { disable(); return }
+        // Setup is always a rehearsal. The real cursor can only start from its last page.
+        guard !showSetup || setupPage == .live else { disable(); return }
         permission = pointer.hasPermission
         let age = receivedMoves > 0 ? now-lastMotion : nil
         if let block = MouseControlPolicy.block(paired: paired,calibrated: hasAxisCalibration,calibrating: axisActive,
@@ -172,6 +203,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         pointer.selectPrimaryDisplay()
         gate.setEnabled(true); enabled = gate.enabled; activationGraceUntil = now+3
         event = practiceOnly ? "Practice on · double finger tap to pause" : "Mouse on · primary display · double finger tap to pause"
+        showSetup = false
         journal.record("input.enabled",detail: practiceOnly ? "Practice" : "Live primary display")
         publishStatus()
     }
@@ -184,15 +216,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     func requestPermission() { pointer.requestPermission(); permission = pointer.hasPermission }
 
     private func tick() {
-        if axisActive {
-            let fresh = now-lastAxisFrame < 0.25
-            if axisHasFreshData != fresh { axisHasFreshData = fresh }
-            if axisStep == .waiting, now-axisRequestedAt > 12 {
-                failAxisCalibration("Wake Apple-Watch-Cursor on Watch and use the latest apps, then retry.")
-            } else if (axisPhase == .listening || axisPhase == .positioning), now-lastAxisFrame > 0.5 {
-                axisMessage = "Wake the Watch, hold at the starting point, then follow the arrow."
-            }
-        }
+        refreshSignal()
         if enabled, now > activationGraceUntil, now-lastMotion > 1 {
             disable(); event = "Wrist data paused · wake Watch, then double tap to resume"
             journal.record("input.paused",detail: "No fresh wrist movement for one second")
@@ -212,9 +236,10 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
             now-lastMotion < 1 ? "Receiving wrist data" : "Connected · waiting for wrist data"
         if self.motionStatus != motionStatus { self.motionStatus = motionStatus }
         if paired, now-lastMetricsTime > 5 {
-            journal.record("motion.received", detail: "\(receivedMoves-previousMoves) frames; enabled=\(enabled); lastFrameAge=\(String(format: "%.1f", now-lastMotion))s")
+            // Skip idle entries so they don't push useful events out of the bounded journal.
+            if enabled || receivedMoves != previousMoves { journal.record("motion.received", detail: "\(receivedMoves-previousMoves) frames; enabled=\(enabled); lastFrameAge=\(String(format: "%.1f", now-lastMotion))s") }
             if axisActive {
-                journal.record("axes.stream", detail: "\(axisFrames-previousAxisFrames) frames; \(axisMessage)")
+                journal.record("axes.stream", detail: "\(axisFrames-previousAxisFrames) frames; \(session.detector.stage); wobble=\(String(format: "%.1f",session.detector.wobble))deg")
                 previousAxisFrames = axisFrames
             }
             previousMoves = receivedMoves; lastMetricsTime = now
@@ -245,7 +270,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     }
 
     private func disconnected() {
-        failAxisCalibration("Bluetooth unavailable. Reconnect and try again.")
+        stopPointing("Bluetooth is off.")
         advertising = false; command = nil; statusCharacteristic = nil
         subscribers.removeAll(); gate.reset(); paired = false; enabled = false; lastStatuses = [:]
         pendingStatuses = []; pendingRequest = nil; approvalPending = false
@@ -274,7 +299,7 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         lastStatuses[central.identifier] = nil; pendingStatuses.remove(central.identifier)
         if pendingRequest?.central.identifier == central.identifier { pendingRequest = nil; approvalPending = false }
         if gate.central == central.identifier {
-            failAxisCalibration("Watch disconnected. Reconnect and try again.")
+            waitForWatch(); watch = nil
             gate.reset(); paired = false; enabled = false; event = "Watch disconnected. Waiting for automatic reconnect."
         }
     }
@@ -316,9 +341,10 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
                 }
                 peripheral.respond(to: first, withResult: .success); publishStatus(); return
             }
-            if gate.session != frame.session { failAxisCalibration("Watch reconnected. Start calibration again."); gate.reset() }
+            if gate.session != frame.session { waitForWatch(); gate.reset() }
             let accepted = gate.authorize(frame, from: first.central.identifier,
                                           trustedCentral: first.central.identifier, now: now)
+            if accepted { guideVersion = frame.guideVersion }
             if accepted { peripheral.setDesiredConnectionLatency(.low, for: first.central) }
             paired = gate.central != nil; enabled = gate.enabled
             if accepted { event = "Trusted Watch connected. Enable control when ready."; journal.record("pairing.accepted") }
@@ -345,8 +371,8 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
     private func mapPointer(_ frame: CommandFrame) -> PointerOffset {
         let input: PointerOffset
         if let q = frame.orientation, let profile = orientationProfile,
-           let neutral = orientationNeutral, let vector = neutral.rotation(to: q) {
-            input = profile.map(vector)
+           let neutral = orientationNeutral, let mapped = profile.offset(from: neutral,to: q) {
+            input = mapped
         } else if frame.kind == .angularMove || frame.kind == .singleClick || frame.kind == .pose {
             let angles = PointerOffset(x: frame.x * .pi,y: frame.y * .pi)
             input = axisProfile?.map(angles) ?? .init(x: angles.x/0.40,y: angles.y/0.32)
@@ -358,28 +384,36 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         switch frame.kind {
         case .move, .angularMove, .pose:
             guard !axisActive else { return }
-            receivedMoves += 1
+            receivedMoves += 1; signal.frame(at: now); latestOrientation = frame.orientation
             let target = mapPointer(frame)
+            var next = target
             if frame.orientation != nil, orientationProfile != nil {
                 let dt = now-lastOrientationPacket
                 let a = dt > 0 && dt < 0.2 ? 1-exp(-dt/0.055) : 1
                 filteredOrientationOffset.x += (target.x-filteredOrientationOffset.x)*a
                 filteredOrientationOffset.y += (target.y-filteredOrientationOffset.y)*a
-                lastOrientationPacket = now; offset = filteredOrientationOffset
-            } else { offset = target }
+                lastOrientationPacket = now; next = filteredOrientationOffset
+            }
             lastMotion = now
-            if enabled && !practiceOnly { pointer.move(x: offset.x, y: offset.y) }
+            if enabled && !practiceOnly { pointer.move(x: next.x, y: next.y) }
+            guard now-lastOffsetUpdate >= 1.0/30 else { return }
+            lastOffsetUpdate = now; offset = next
+            if showSetup, setupPage == .tryIt { practice.process(time: now,offset: next) }
         case .recenter:
             guard !axisActive else { return }
             if let q = frame.orientation { orientationNeutral = q }
             filteredOrientationOffset = .zero; lastOrientationPacket = now
-            offset = .zero; event = "Recentered"; lastMotion = now
+            latestOrientation = frame.orientation; offset = .zero; event = "Recentered"; lastMotion = now
             if enabled && !practiceOnly { pointer.move(x: 0, y: 0) }
         case .click:
             tapCount += 1
             event = enabled ? "Finger tap detected" : "Tap detected · double tap to enter mouse mode"
             journal.record("tap.received",detail: "Detection only; awaiting single/double classification")
         case .singleClick:
+            if showSetup {
+                if setupPage == .tryIt { practiceTaps += 1; event = "Practice tap" }
+                return
+            }
             permission = pointer.hasPermission
             let outcome = tapFeedback.receive(now: now,enabled: enabled && !axisActive,practiceOnly: practiceOnly,
                                                hasPermission: permission,lastMotion: receivedMoves > 0 ? lastMotion : nil)
@@ -398,141 +432,191 @@ final class MacPilotModel: NSObject, ObservableObject, @preconcurrency CBPeriphe
         case .toggleControl:
             guard now-lastToggle > 0.6 else { return }
             lastToggle = now
+            if showSetup, setupPage != .live { practiceDoubleTap = setupPage == .tryIt; return }
             journal.record("gesture.doubleTap",detail: enabled ? "Exit mouse mode" : "Enter mouse mode")
             if enabled { disable() } else { setEnabled(true) }
         case .pause:
-            failAxisCalibration("Watch paused. Keep Apple-Watch-Cursor awake and retry calibration.")
+            if axisActive, pointingState != .done { stopPointing("Stopped on your Watch. Finished swings are kept.") }
             enabled = false; event = "Paused from Watch"
             journal.record("input.paused", detail: "Watch requested pause"); publishStatus()
         case .axisCalibrationReady:
-            guard axisActive, axisStep == .waiting, Int((frame.x*255).rounded()) == Int(axisRequest) else { return }
-            startAxisSweep(.topDown)
+            guard axisActive, pointingState == .waiting || pointingState == .measuring, Int((frame.x*255).rounded()) == Int(axisRequest) else { return }
+            pointingState = .measuring; session.redoCurrent(); refreshPointing(force: true)
             journal.record("axes.watchReady")
         case .axisSample:
-            if axisActive { failAxisCalibration("Install Apple-Watch-Cursor 0.6 on Watch to calibrate in 3D.") }
+            if axisActive { stopPointing("Update Apple-Watch-Cursor on your Watch, then try again.") }
         case .axisPose:
-            guard axisActive, axisStep != .waiting, let q = frame.orientation else { return }
-            axisFrames += 1; lastAxisFrame = now; axisHasFreshData = true
-            guard (axisPhase == .listening || axisPhase == .positioning), axisPreparationSeconds == 0, let direction = axisStep.direction else { return }
-            if let result = axisDetector.process(time: now,pose: q) {
-                switch result {
-                case .ready: axisPhase = .listening; axisMessage = "Ready · now sweep " + direction.title.lowercased() + "."
-                case .moving: axisMessage = "Follow your natural arc, then hold at the end."
-                case .interrupted: axisPhase = .positioning; axisMessage = "Data resumed. Hold at the starting point, then try the sweep."
-                case .retry: startAxisSweep(direction,reason: "Use one comfortable arc, then hold briefly at the end.")
-                case .completed(let measurement): acceptAxisSweep(measurement,direction: direction)
-                }
+            guard axisActive, pointingState != .waiting, let q = frame.orientation else { return }
+            axisFrames += 1; signal.frame(at: now)
+            guard pointingState == .measuring else { return }
+            let result = session.process(time: now,pose: q)
+            if let result { handle(result) }
+            refreshPointing(force: result != nil)
+        case .watchReport:
+            guard let report = WatchReport(frame) else { return }
+            if report != watch { journal.record("watch.report",detail: "\(report.wrist.name); taps=\(report.tapsReady); staysAwake=\(report.staysAwake); dimmed=\(report.dimmed)") }
+            watch = report; session.setWrist(report.wrist)
+        case .tapProgress:
+            guard tapsRunning, let progress = TapProgress(frame) else { return }
+            tapProgress = progress
+            if progress.outcome == .done || progress.outcome == .stopped {
+                tapsRunning = false; journal.record("taps.\(progress.outcome)"); publishStatus()
             }
         default: break
         }
     }
 
-    func beginAxisCalibration() {
+    // MARK: Guided setup
+
+    /// What the Watch should be showing right now.
+    private var guide: GuideState {
+        if tapsRunning { return .init(step: .taps,phase: .go,attempt: tapAttempt) }
+        if axisActive {
+            guard let step = session.step else { return .init(step: .right,phase: .done,attempt: session.attempt) }
+            let phase: GuideState.Phase
+            switch session.detector.stage {
+            case .resting: phase = session.note == nil ? .rest : .retry
+            case .ready, .moving: phase = .go
+            case .returning, .complete: phase = .back
+            }
+            return .init(step: step == .down ? .down : .right,phase: phase,attempt: session.attempt,
+                         target: UInt8(session.detector.target))
+        }
+        guard showSetup, setupPage != .connect else { return .init() }
+        return .init(step: setupPage == .tryIt || setupPage == .live ? .tryIt : .between)
+    }
+
+    func openSetup(_ page: SetupPage? = nil) {
+        disable(); showSetup = true
+        showPage(page ?? (!paired ? .connect : tapsReady == false ? .taps : .pointing))
+    }
+
+    func showPage(_ page: SetupPage) {
+        guard page == .connect || paired else { setupPage = .connect; return }
+        endMeasuring(); disable(); setupPage = page; tapProgress = nil
+        if page == .tryIt { restartPractice() }
+        if page == .pointing { pointingState = .idle; session = PointingSession(wrist: watch?.wrist ?? .init()); refreshPointing(force: true) }
+        event = page.title; publishStatus()
+    }
+
+    func closeSetup() {
+        endMeasuring(); pointingState = .idle; tapProgress = nil; publishStatus()
+    }
+
+    func beginTaps() {
         guard paired else { return }
-        disable(); axisTransition?.cancel(); showAxisCalibration = true; axisStep = .waiting
-        axisDetector = OrientationSweepDetector(); axisMeasurements = [:]; axisDetectedDirections = []; axisRetryReason = nil
-        axisFrames = 0; previousAxisFrames = 0; lastAxisFrame = 0; axisHasFreshData = false
+        disable(); tapAttempt = tapAttempt == 255 ? 1 : tapAttempt+1
+        tapProgress = TapProgress(); tapsRunning = true
+        journal.record("taps.requested"); publishStatus()
+    }
+
+    func restartPractice() { practice = TargetPractice(); practiceTaps = 0; practiceDoubleTap = false; recenterHere() }
+
+    func goLive() { practiceOnly = false; setEnabled(true) }
+
+    /// Makes the current arm pose the middle of the screen.
+    func recenterHere() {
+        guard let latestOrientation, now-lastMotion < 1 else { return }
+        orientationNeutral = latestOrientation; filteredOrientationOffset = .zero; offset = .zero
+    }
+
+    func beginPointing() {
+        guard paired else { return }
+        disable(); session = PointingSession(wrist: watch?.wrist ?? .init()); requestPointing()
+    }
+    func startPointingOver() { session.startOver(); resumePointing() }
+    func redoPointing(_ direction: SwingDirection? = nil) {
+        if let direction { session.redo(direction) } else { session.redoCurrent() }
+        resumePointing()
+    }
+    /// Continues with the swings already measured.
+    func resumePointing() {
+        guard paired else { pointingProblem = "Your Watch isn't connected yet."; return }
+        if axisActive, pointingState == .measuring || pointingState == .waiting { refreshPointing(force: true) } else { requestPointing() }
+    }
+    private func requestPointing() {
+        axisTransition?.cancel(); disable(); signal.reset()
+        axisFrames = 0; previousAxisFrames = 0
         nextAxisRequest = nextAxisRequest == 255 ? 1 : nextAxisRequest+1
-        axisRequest = nextAxisRequest; axisRequestedAt = now
-        axisMessage = "Starting calibration on Watch. Keep its display awake."
-        journal.record("axes.requested"); publishStatus()
+        axisRequest = nextAxisRequest; pointingState = .waiting; pointingProblem = ""
+        journal.record("axes.requested"); refreshPointing(force: true)
     }
 
-    private func startAxisSweep(_ direction: SweepDirection, reason: String? = nil) {
-        axisTransition?.cancel()
-        let previous: SweepDirection? = direction == .bottomUp ? .topDown : direction == .rightLeft ? .leftRight : nil
-        let anchor = previous.flatMap { axisMeasurements[$0] }
-        let tolerance = anchor.map { max(0.05,($0.start.distance(to: $0.end) ?? 0)*0.25) } ?? 0.08
-        axisDetector = OrientationSweepDetector(expectedStart: anchor?.end,tolerance: tolerance)
-        axisStep = AxisStep(rawValue: direction.rawValue)!
-        axisPhase = .demonstrating; axisDemoID += 1; axisPreparationSeconds = 0
-        axisRetryReason = reason
-        axisMessage = "Watch the animation. Then it is your turn."
-        let request = axisRequest
-        axisTransition = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled, let self, self.axisRequest == request, request != 0 else { return }
-            self.axisDetector.reset(); self.axisPhase = .positioning
-            self.axisMessage = "Move to the " + direction.startName + " starting position."
-            for seconds in [2,1] {
-                guard !Task.isCancelled, self.axisRequest == request else { return }
-                self.axisPreparationSeconds = seconds
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-            guard !Task.isCancelled, self.axisRequest == request else { return }
-            self.axisPreparationSeconds = 0; self.axisDetector.reset()
-            self.axisMessage = "Hold at the " + direction.startName + " until GO appears."
-        }
-    }
-
-    private func acceptAxisSweep(_ measurement: OrientationSweep, direction: SweepDirection) {
-        let separation = OrientationCalibrationProfile.separationDegrees(measurement,previous: axisMeasurements)
-        let diagnostic = "\(direction.title); range=\(String(format: "%.1f",(measurement.start.distance(to: measurement.end) ?? 0)*180 / .pi))deg; separation=\(separation.map { String(format: "%.1f",$0) } ?? "n/a")deg"
-        do {
-            try OrientationCalibrationProfile.validate(measurement,direction: direction,previous: axisMeasurements)
-            if direction == .rightLeft {
-                var proposed = axisMeasurements; proposed[direction] = measurement
-                _ = try OrientationCalibrationProfile.train(proposed)
-            }
-        } catch {
-            journal.record("axes.sweepRejected",detail: diagnostic + "; " + error.localizedDescription)
-            let reason: String
-            if let issue = error as? AxisCalibrationError {
-                switch issue {
-                case .similarAxes: reason = "Movement detected, but it still resembles up/down. Sweep your forearm side to side from your elbow; keep the Watch comfortable. Your vertical checks are kept."
-                case .notOpposite: reason = "Movement detected, but it did not reverse your first sweep. Start at the " + direction.startName + ", then follow the arrow."
-                default: reason = "Movement detected. " + issue.localizedDescription
-                }
-            } else { reason = error.localizedDescription }
-            startAxisSweep(direction,reason: reason); return
-        }
-        journal.record("axes.sweepAccepted",detail: diagnostic)
-        axisRetryReason = nil
-        axisMeasurements[direction] = measurement
-        axisDetectedDirections.insert(direction); axisPhase = .detected
-        axisMessage = direction == .bottomUp ? "Vertical sweeps complete. Next: left → right." : "Detected · " + direction.title
-        journal.record("axes.sweepDetected",detail: direction.title)
-        let request = axisRequest
-        let checkDuration: UInt64 = direction == .bottomUp ? 2_500_000_000 : 1_200_000_000
-        axisTransition?.cancel()
-        axisTransition = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: checkDuration)
-            guard !Task.isCancelled, let self, self.axisRequest == request, request != 0 else { return }
-            if let next = SweepDirection(rawValue: direction.rawValue+1) { self.startAxisSweep(next) }
-            else { self.finishAxisCalibration() }
-        }
-    }
-
-    private func finishAxisCalibration() {
-        do {
-            let profile = try OrientationCalibrationProfile.train(axisMeasurements)
-            let data = try JSONEncoder().encode(profile)
+    private func handle(_ result: PointingSession.Event) {
+        switch result {
+        case .go, .reached: break
+        case .interrupted: journal.record("axes.interrupted",detail: "Finished swings kept")
+        case .retry(let reason): journal.record("axes.swingRetry",detail: reason)
+        case .accepted(let swing): recordSwing(swing)
+        case .finished(let profile):
+            if let last = session.results[.right] { recordSwing(last) }
+            guard profile.isValid, let data = try? JSONEncoder().encode(profile) else { stopPointing("Couldn't save. Please try again."); return }
             UserDefaults.standard.set(data,forKey: orientationProfileKey)
             orientationProfile = profile; hasAxisCalibration = true
             flipHorizontal = false; flipVertical = false; verticalGain = 1
-            offset = .zero; lastMotion = 0
-            axisStep = .review; axisRequest = 0; publishStatus()
-            axisMessage = "Calibration saved. Hold your wrist comfortably still, then double finger tap to enter mouse mode."
-            event = "Pointing calibrated · double finger tap to enter mouse mode"
-            journal.record("axes.saved")
-        } catch { failAxisCalibration(error.localizedDescription) }
+            offset = .zero; lastMotion = 0; pointingState = .done
+            event = "Pointing is set up"; journal.record("axes.saved")
+            // Let the Watch show and tap out "done" before it starts listening for finger taps.
+            let request = axisRequest
+            axisTransition = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled, let self, self.axisRequest == request else { return }
+                self.axisRequest = 0; self.publishStatus()
+            }
+        }
+    }
+    private func recordSwing(_ swing: Swing) {
+        let v = swing.vector*(180 / .pi)
+        journal.record("axes.swingAccepted",detail: String(format: "%@; %.1fdeg; twist=%.1f tilt=%.1f turn=%.1f",swing.direction.title,swing.degrees,v.x,v.y,v.z))
     }
 
-    func cancelAxisCalibration() {
-        axisTransition?.cancel(); axisTransition = nil
-        axisRequest = 0; axisDetector.reset(); publishStatus()
+    private func refreshPointing(force: Bool = false) {
+        guard force || now-lastGaugeUpdate >= 1.0/25 else { return }
+        lastGaugeUpdate = now
+        let d = session.detector
+        gauge.snapshot = .init(stage: d.stage,angles: d.angles,target: d.target,hold: d.holdProgress,wobble: d.wobble,
+                               steady: d.isSteady,opposite: d.stage == .moving && d.isOpposite,guidance: session.guidance)
+        if pointingStep != session.step { pointingStep = session.step }
+        if pointingNote != session.note { pointingNote = session.note }
+        if swings != session.results { swings = session.results }
+        if force { refreshSignal() }
+        publishStatus()
     }
 
-    private func failAxisCalibration(_ message: String) {
+    private func refreshSignal() {
+        var state = signal.state(now: now), rate = signal.rate(now: now)
+        if tapsRunning || (showSetup && setupPage == .taps) {
+            // Taps are measured on the Watch; only its heartbeat reaches the Mac here.
+            let age = now-gate.lastSeen
+            state = !paired || age > 4 ? .asleep : age > 1.5 ? .patchy : .live; rate = 0
+        }
+        if gauge.signal != state { gauge.signal = state }
+        if gauge.rate != rate { gauge.rate = rate }
+    }
+
+    /// The Watch went away mid-setup. Keep every finished swing and continue when it returns.
+    private func waitForWatch() {
+        tapsRunning = false
+        guard axisActive, pointingState != .done else { return }
+        pointingState = .waiting; journal.record("axes.waitingForWatch"); refreshPointing(force: true)
+    }
+
+    private func endMeasuring() {
+        axisTransition?.cancel(); axisTransition = nil; axisRequest = 0; tapsRunning = false
+    }
+
+    private func stopPointing(_ reason: String) {
+        tapsRunning = false
         guard axisActive else { return }
-        axisTransition?.cancel(); axisRequest = 0; axisDetector.reset()
-        axisStep = .failed; axisMessage = message
-        journal.record("axes.failed",detail: message); publishStatus()
+        axisTransition?.cancel(); axisRequest = 0
+        if pointingState != .done { pointingState = .stopped; pointingProblem = reason }
+        journal.record("axes.stopped",detail: reason); publishStatus()
     }
 
     private func status(for central: UUID) -> HostStatus {
         if gate.central == central {
-            return .init(paired: true, enabled: enabled, accessibility: permission, session: gate.session, axisCalibrationRequest: axisRequest, gesturesArmed: gestureStandby, supportsOrientation: true)
+            return .init(paired: true, enabled: enabled, accessibility: permission, session: gate.session, axisCalibrationRequest: axisRequest, gesturesArmed: gestureStandby, supportsOrientation: true,
+                         guide: guideVersion > 0 ? guide : nil)
         }
         if let pendingRequest, pendingRequest.central.identifier == central {
             return .init(session: pendingRequest.frame.session, approvalPending: true)
